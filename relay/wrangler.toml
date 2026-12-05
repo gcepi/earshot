@@ -1,0 +1,28 @@
+# Glasses relay Worker. Its own Worker and its own R2 bucket, separate from
+# anything else on the Cloudflare account (the personal website is untouched).
+name = "earshot-relay"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+[[r2_buckets]]
+binding = "AUDIO"
+bucket_name = "earshot-audio"
+
+[vars]
+OWNER_NAME = "Graham"
+STT_PROVIDER = "deepgram"
+DEEPGRAM_MODEL = "nova-3"
+DEEPGRAM_LANGUAGE = "en"
+GITHUB_REPO = "gcepi/gOS"
+GITHUB_BRANCH = "main"
+INBOX_PATH = "03 System/Inbox/Glasses"
+# Optional: set if the Worker sits behind a custom domain; defaults to the request origin.
+# PUBLIC_ORIGIN = "https://earshot-relay.example.workers.dev"
+
+# Secrets, set with `npx wrangler secret put <NAME>` (never commit them):
+#   APP_TOKEN           long random string; also typed once into the phone app's settings
+#   SIGNING_SECRET      long random string; signs audio and callback URLs
+#   DEEPGRAM_API_KEY    from console.deepgram.com
+#   GITHUB_TOKEN        fine-grained PAT: gcepi/gOS only, Contents read and write
+#   ROUTINE_FIRE_URL    optional: the inflow routine's API trigger URL
+#   ROUTINE_FIRE_TOKEN  optional: that trigger's token

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Earshot</title>
+    <style>
+      :root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }
+      body { margin: 0; padding: 16px; max-width: 520px; }
+      h1 { font-size: 20px; margin: 0 0 12px; }
+      .card { border: 1px solid #8884; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
+      #status { font-weight: 600; }
+      #pending { color: #888; font-size: 13px; margin-top: 4px; }
+      pre { white-space: pre-wrap; font-size: 13px; background: #8881; padding: 10px; border-radius: 8px; margin: 0; }
+      label { display: block; font-size: 13px; margin: 10px 0 4px; }
+      input, select { width: 100%; box-sizing: border-box; padding: 9px; font-size: 15px; border-radius: 8px; border: 1px solid #8886; }
+      button { padding: 10px 14px; font-size: 15px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; margin-top: 12px; }
+      button.secondary { background: #8883; color: inherit; }
+      button:disabled { opacity: 0.5; }
+      ul { padding-left: 18px; margin: 6px 0 0; font-size: 14px; }
+    </style>
+  </head>
+  <body>
+    <h1>Earshot</h1>
+    <div class="card">
+      <div id="status">Starting...</div>
+      <div id="pending"></div>
+      <button id="toggle" disabled>Start recording</button>
+    </div>
+    <div class="card">
+      <div style="font-size:13px;color:#888;margin-bottom:6px">On the glasses</div>
+      <pre id="glasses-preview"></pre>
+    </div>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong>Recent</strong>
+        <button id="refresh" class="secondary" style="margin:0">Refresh</button>
+      </div>
+      <ul id="history"></ul>
+    </div>
+    <form id="settings" class="card">
+      <strong>Settings</strong>
+      <label for="relayUrl">Relay address</label>
+      <input id="relayUrl" type="url" placeholder="https://earshot-relay.your-account.workers.dev" autocomplete="off" />
+      <label for="token">Access token</label>
+      <input id="token" type="password" autocomplete="off" />
+      <label for="micSource">Microphone</label>
+      <select id="micSource">
+        <option value="glasses">Glasses (default)</option>
+        <option value="phone">Phone</option>
+      </select>
+      <button type="submit">Save</button>
+    </form>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

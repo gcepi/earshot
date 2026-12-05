@@ -1,0 +1,21 @@
+{
+  "name": "earshot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "test": "node --test test/*.test.js",
+    "qr": "evenhub qr --port 5173",
+    "pack": "vite build && evenhub pack app.json dist -o earshot.ehpk",
+    "create": "evenhub create earshot.ehpk --name Earshot --tagline \"Record meetings, flag actions, file to Granola\" --icon icon.png --description-file STORE.md",
+    "upload": "evenhub upload earshot.ehpk"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-cli": "^0.3.1",
+    "vite": "^5.4.0"
+  }
+}

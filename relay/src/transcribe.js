@@ -1,0 +1,71 @@
+// Speech-to-text provider boundary. The relay only needs two things from a
+// provider: start a job on a WAV URL with a callback, and turn the callback
+// body into utterances { start, end, speaker, transcript } (seconds, speaker
+// as a number). Deepgram is the only provider today; add another by exporting
+// the same pair and pointing STT_PROVIDER at it.
+//
+// Why Deepgram: it takes a whole hour of audio in one request (by URL, so the
+// Worker never holds the file), labels speakers consistently across the full
+// recording, and calls back when done. OpenAI's transcription endpoints cap
+// uploads at 25 MB (about 13 minutes of this audio), so an hour would be split
+// and speaker labels would not line up between pieces.
+
+const deepgram = {
+  async start(env, { audioUrl, callbackUrl }) {
+    const params = new URLSearchParams({
+      model: env.DEEPGRAM_MODEL || "nova-3",
+      language: env.DEEPGRAM_LANGUAGE || "en",
+      diarize: "true",
+      utterances: "true",
+      punctuate: "true",
+      smart_format: "true",
+      callback: callbackUrl,
+    });
+    const res = await fetch(`https://api.deepgram.com/v1/listen?${params}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Token ${env.DEEPGRAM_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ url: audioUrl }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Deepgram ${res.status}: ${JSON.stringify(body).slice(0, 300)}`);
+    return { jobId: body.request_id || null };
+  },
+
+  parse(body) {
+    const utterances = body?.results?.utterances;
+    if (Array.isArray(utterances)) {
+      return utterances.map((u) => ({
+        start: u.start,
+        end: u.end,
+        speaker: u.speaker ?? 0,
+        transcript: u.transcript || "",
+      }));
+    }
+    // Fallback: no utterances block, build one line per speaker turn from words.
+    const words = body?.results?.channels?.[0]?.alternatives?.[0]?.words || [];
+    const out = [];
+    for (const w of words) {
+      const last = out.at(-1);
+      const text = w.punctuated_word || w.word;
+      if (last && last.speaker === (w.speaker ?? 0)) {
+        last.end = w.end;
+        last.transcript += ` ${text}`;
+      } else {
+        out.push({ start: w.start, end: w.end, speaker: w.speaker ?? 0, transcript: text });
+      }
+    }
+    return out;
+  },
+};
+
+const PROVIDERS = { deepgram };
+
+export function provider(env) {
+  const name = (env.STT_PROVIDER || "deepgram").toLowerCase();
+  const p = PROVIDERS[name];
+  if (!p) throw new Error(`Unknown STT_PROVIDER "${name}"`);
+  return p;
+}
