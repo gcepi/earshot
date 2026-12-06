@@ -104,6 +104,11 @@ export class Uploader {
     return this.#enqueue({ exec: () => this.#request("POST", `/sessions/${sessionId}/finish`, body, { "Content-Type": "application/json" }) });
   }
 
+  /** Short-lived key for live captions; the relay holds the real one. */
+  liveToken() {
+    return this.#request("POST", "/live-token");
+  }
+
   status(sessionId) {
     return this.#request("GET", `/sessions/${sessionId}`);
   }

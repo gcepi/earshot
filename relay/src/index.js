@@ -45,6 +45,11 @@ export default {
       if (parts[0] === "audio" && request.method === "GET") return await serveAudio(url, env, parts[1]);
       if (parts[0] === "stt-callback" && request.method === "POST") return await sttCallback(request, url, env, ctx);
 
+      if (parts[0] === "live-token" && request.method === "POST") {
+        if (!(await bearerOk(request, env))) return json({ error: "unauthorized" }, 401);
+        return await liveToken(env);
+      }
+
       if (parts[0] !== "sessions") return json({ error: "not found" }, 404);
       if (!(await bearerOk(request, env))) return json({ error: "unauthorized" }, 401);
 
@@ -241,6 +246,28 @@ async function finishSession(env, origin, id, body) {
   return json(meta, 202);
 }
 
+/* ------------------------------------------------------------ live captions */
+
+// A short-lived, single-use Soniox key for the phone's live caption stream. The
+// project key (SONIOX_API_KEY) never leaves the relay. Live captions are an
+// optional extra: without the secret this answers 503 and recording is unaffected.
+async function liveToken(env) {
+  if (!env.SONIOX_API_KEY) return json({ error: "live captions are not set up on the relay" }, 503);
+  const res = await fetch("https://api.soniox.com/v1/auth/temporary-api-key", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${env.SONIOX_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ usage_type: "transcribe_websocket", expires_in_seconds: 120, single_use: true, max_session_duration_seconds: 4 * 3600 }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !body.api_key) return json({ error: `Soniox ${res.status}: ${String(body.message || body.error_message || "").slice(0, 200)}` }, 502);
+  return json({
+    apiKey: body.api_key,
+    wsUrl: "wss://stt-rt.soniox.com/transcribe-websocket",
+    model: env.SONIOX_MODEL || "stt-rt-v6",
+    targetLanguage: env.LIVE_TARGET_LANGUAGE || "en",
+  });
+}
+
 /* ------------------------------------------------- provider-facing endpoints */
 
 async function serveAudio(url, env, file) {
@@ -273,7 +300,7 @@ async function sttCallback(request, url, env, ctx) {
   if (!isValidId(id) || !timingSafeEqual(sig, await hmac(env, `callback:${id}`))) return new Response("forbidden", { status: 403 });
   const meta = await readMeta(env, id);
   if (!meta) return new Response("unknown session", { status: 404 });
-  if (meta.status === "done") return new Response("ok");
+  if (meta.status === "done" || meta.status === "empty") return new Response("ok");
 
   const result = await request.json().catch(() => null);
   const stt = provider(env);
@@ -305,6 +332,18 @@ async function sttCallback(request, url, env, ctx) {
   });
   const markers = [];
   for (const o of await listAll(env, markerPrefix(id))) markers.push(await (await env.AUDIO.get(o.key)).json());
+
+  // No speech at all (an accidental start, taps only): file nothing and fire nothing.
+  if (!utterances.some((u) => String(u.transcript || "").trim())) {
+    meta.status = "empty";
+    meta.markerCount = markers.length;
+    meta.doneAt = new Date().toISOString();
+    delete meta.error;
+    await writeMeta(env, meta);
+    ctx.waitUntil(deleteAudio(env, id, chunkObjs).catch((e) => console.error(e)));
+    console.log(`session ${id} had no speech; nothing filed`);
+    return new Response("ok");
+  }
 
   const owner = pickOwnerSpeaker(utterances, selfIntervals(roleChunks));
   const transcript = buildTranscript({ utterances, markers, ownerSpeaker: owner, ownerName: env.OWNER_NAME || "Graham" });

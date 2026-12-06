@@ -29,5 +29,6 @@ crons = ["*/5 * * * *"]
 #   SIGNING_SECRET      long random string; signs audio and callback URLs
 #   DEEPGRAM_API_KEY    from console.deepgram.com
 #   GITHUB_TOKEN        fine-grained PAT: gcepi/gOS only, Contents read and write
+#   SONIOX_API_KEY      optional: enables live captions + translation (console.soniox.com)
 #   ROUTINE_FIRE_URL    optional: the inflow routine's API trigger URL
 #   ROUTINE_FIRE_TOKEN  optional: that trigger's token
