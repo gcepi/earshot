@@ -329,7 +329,12 @@ async function fireRoutine(env, path) {
   if (env.DRY_RUN === "1" || !env.ROUTINE_FIRE_URL || !env.ROUTINE_FIRE_TOKEN) return; // the hourly fallback run picks it up
   const res = await fetch(env.ROUTINE_FIRE_URL, {
     method: "POST",
-    headers: { Authorization: `Bearer ${env.ROUTINE_FIRE_TOKEN}`, "Content-Type": "application/json" },
+    headers: {
+      Authorization: `Bearer ${env.ROUTINE_FIRE_TOKEN}`,
+      "anthropic-version": "2023-06-01",
+      "anthropic-beta": "experimental-cc-routine-2026-04-01",
+      "Content-Type": "application/json",
+    },
     body: JSON.stringify({ text: `New glasses transcript: ${path}` }),
   });
   if (!res.ok) throw new Error(`Routine fire ${res.status}: ${(await res.text()).slice(0, 200)}`);
