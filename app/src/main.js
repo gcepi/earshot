@@ -14,11 +14,12 @@ const MAIN = { containerID: 1, containerName: "main" };
 const STALL_MS = 15_000; // no audio for this long while recording = mic paused
 const DISPLAY_TICK_MS = 10_000; // Bluetooth is precious; refresh the clock every 10 s
 
+const DEFAULT_RELAY = "https://earshot-relay.gcepica.workers.dev";
 const $ = (id) => document.getElementById(id);
 
 const state = {
   bridge: null,
-  settings: { relayUrl: "", token: "", micSource: "glasses" },
+  settings: { relayUrl: DEFAULT_RELAY, token: "", micSource: "glasses" },
   uploader: null,
   rec: null, // { id, startedAt, builder, seq, markers, lastAudioAt, stalled }
   flash: null,
@@ -232,6 +233,9 @@ async function loadSettings() {
   $("relayUrl").value = state.settings.relayUrl;
   $("token").value = state.settings.token;
   $("micSource").value = state.settings.micSource;
+  // First run: put Settings at the top, so it can be reached without scrolling
+  // (the Even app's page view does not always scroll).
+  if (!configured()) document.querySelector("h1").after($("settings"));
 }
 
 function makeUploader() {
