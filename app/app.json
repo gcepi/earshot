@@ -15,7 +15,7 @@
       "name": "network",
       "desc": "Uploads meeting audio to your own relay for transcription.",
       "whitelist": [
-        "https://earshot-relay.REPLACE-WITH-YOUR-SUBDOMAIN.workers.dev"
+        "https://earshot-relay.gcepica.workers.dev"
       ]
     }
   ],
