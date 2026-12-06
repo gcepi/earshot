@@ -46,7 +46,12 @@ npx wrangler secret put GITHUB_TOKEN     # fine-grained PAT: gcepi/gOS only, Con
 npx wrangler deploy                      # prints https://earshot-relay.<subdomain>.workers.dev
 curl https://earshot-relay.<subdomain>.workers.dev/health
 ```
-Optional backstop: R2 > earshot-audio > Settings > lifecycle rule deleting objects after 7 days.
+Required backstop, so abandoned or failed sessions never keep audio forever (14 days leaves time to re-run a failed transcription):
+```bash
+npx wrangler r2 bucket lifecycle add earshot-audio expire-sessions sessions/ --expire-days 14 -y
+```
+If a transcription fails, the relay keeps the audio and marks the session `failed` (the phone shows it). Re-run it with
+`curl -X POST -H "Authorization: Bearer $APP_TOKEN" -H "Content-Type: application/json" -d '{"chunkCount":0}' https://earshot-relay.<subdomain>.workers.dev/sessions/<id>/finish`.
 
 **2. App (Even Hub).**
 ```bash

@@ -34,9 +34,16 @@ const deepgram = {
     return { jobId: body.request_id || null };
   },
 
+  // Throws when the body is not a successful transcription, so the caller keeps
+  // the audio instead of filing an empty note and deleting the recording.
   parse(body) {
-    const utterances = body?.results?.utterances;
-    if (Array.isArray(utterances)) {
+    if (!body || typeof body !== "object") throw new Error("Deepgram callback had no JSON body");
+    if (body.err_code || body.err_msg || body.error) {
+      throw new Error(`Deepgram error: ${String(body.err_msg || body.err_code || body.error).slice(0, 200)}`);
+    }
+    if (!body.results) throw new Error("Deepgram callback had no results");
+    const utterances = body.results.utterances;
+    if (Array.isArray(utterances) && utterances.length) {
       return utterances.map((u) => ({
         start: u.start,
         end: u.end,
@@ -44,8 +51,11 @@ const deepgram = {
         transcript: u.transcript || "",
       }));
     }
-    // Fallback: no utterances block, build one line per speaker turn from words.
-    const words = body?.results?.channels?.[0]?.alternatives?.[0]?.words || [];
+    // Fallback: no (or empty) utterances block, build one line per speaker turn from words.
+    // A real silent recording ends up here with no words and returns [].
+    const alt = body.results.channels?.[0]?.alternatives?.[0];
+    if (!alt) throw new Error("Deepgram callback had no results");
+    const words = alt.words || [];
     const out = [];
     for (const w of words) {
       const last = out.at(-1);
@@ -58,6 +68,10 @@ const deepgram = {
       }
     }
     return out;
+  },
+
+  requestId(body) {
+    return body?.metadata?.request_id || body?.request_id || null;
   },
 };
 

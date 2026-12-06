@@ -87,7 +87,7 @@ async function startRecording() {
   };
   state.rec = rec;
   state.uploader.startSession(rec).catch((e) => flash(`Relay refused start: ${e.message}`, 8000));
-  const ok = await state.bridge.audioControl(true, micSource());
+  const ok = await state.bridge.audioControl(true, micSource()).catch(() => false);
   if (!ok) {
     state.rec = null;
     flash("Could not open the mic.");
@@ -121,23 +121,27 @@ function flagAction() {
   const r = state.rec;
   if (!r) return;
   r.markers += 1;
-  state.uploader.sendMarker(r.id, r.builder.elapsedMs).catch(() => {});
+  const markerId = `m${r.markers}${Math.random().toString(36).slice(2, 8)}`; // one id per tap, so a retry can't double it
+  state.uploader.sendMarker(r.id, r.builder.elapsedMs, markerId).catch((e) => flash(`Flag ${r.markers} not saved: ${e.message}`, 8000));
   flash(`Flagged for action (${r.markers})`, 2500);
 }
 
 async function stopRecording() {
   const r = state.rec;
   if (!r) return;
-  await state.bridge.audioControl(false).catch(() => {});
-  sendChunk(r.builder.take());
-  state.rec = null;
+  state.rec = null; // first, so a second stop gesture during the await is a no-op
   const endedAt = isoWithOffset();
+  const closed = await state.bridge.audioControl(false).catch(() => false);
+  if (closed === false) console.warn("mic close was not confirmed");
+  const last = r.builder.take();
+  if (last) state.uploader.sendChunk(r.id, r.seq++, last).catch((e) => flash(`Last chunk rejected: ${e.message}`, 8000));
   remember({ id: r.id, startedAt: r.startedAt, status: "uploading" });
   flash("Stopped. Saving...");
   try {
     const meta = await state.uploader.finish(r.id, endedAt, r.seq);
     remember({ id: r.id, startedAt: r.startedAt, status: meta.status });
-    flash("Saved. Granola note in a few minutes.", 6000);
+    if (meta.status === "empty") flash("Nothing was recorded.", 6000);
+    else flash("Uploaded. Transcribing now; check gOS and Granola shortly.", 6000);
   } catch (e) {
     remember({ id: r.id, startedAt: r.startedAt, status: `failed: ${e.message}` });
     flash(`Save failed: ${e.message}`, 10000);
@@ -173,6 +177,7 @@ async function onInput(kind) {
       return flagAction();
     case "doubleClick":
       if (state.rec) return flash("Long press to stop first.");
+      if (state.uploader?.pending) return flash("Still saving. Keep the phone online.");
       return state.bridge.shutDownPageContainer(1);
     case "foreground":
       // Android can suspend the WebView; re-open the mic when we come back.
@@ -195,9 +200,18 @@ function renderPhone() {
   $("pending").textContent = state.uploader ? `${state.uploader.pending} uploads pending${state.uploader.lastError ? ` (retrying: ${state.uploader.lastError})` : ""}` : "";
   $("toggle").textContent = r ? "Stop recording" : "Start recording";
   $("toggle").disabled = !configured();
-  $("history").innerHTML = state.history
-    .map((h) => `<li><strong>${h.startedAt.slice(0, 16).replace("T", " ")}</strong> ${h.status}</li>`)
-    .join("");
+  // Built with textContent: statuses can carry relay error text, which must never be parsed as HTML.
+  $("history").replaceChildren(
+    ...state.history
+      .filter((h) => h && typeof h.startedAt === "string")
+      .map((h) => {
+        const li = document.createElement("li");
+        const when = document.createElement("strong");
+        when.textContent = h.startedAt.slice(0, 16).replace("T", " ");
+        li.append(when, ` ${String(h.status ?? "")}`);
+        return li;
+      }),
+  );
 }
 
 async function remember(entry) {
@@ -227,12 +241,18 @@ function makeUploader() {
 async function saveSettings(ev) {
   ev.preventDefault();
   if (state.rec) return flash("Stop recording before changing settings.");
+  if (state.uploader?.pending) return flash("Wait for pending uploads before changing settings.");
   state.settings = { relayUrl: $("relayUrl").value.trim(), token: $("token").value.trim(), micSource: $("micSource").value };
   await state.bridge.setLocalStorage("settings", JSON.stringify(state.settings));
   makeUploader();
   try {
-    const res = await fetch(`${state.settings.relayUrl.replace(/\/+$/, "")}/health`);
-    flash(res.ok ? "Settings saved. Relay reachable." : `Saved, but relay answered ${res.status}.`);
+    // An authenticated probe: 404 (unknown session) means the token works, 401 means it doesn't.
+    const res = await fetch(`${state.settings.relayUrl.replace(/\/+$/, "")}/sessions/tokencheck00`, {
+      headers: { Authorization: `Bearer ${state.settings.token}` },
+    });
+    if (res.status === 401) flash("Saved, but the relay rejected the token. Check it before recording.", 10000);
+    else if (res.status === 404 || res.ok) flash("Settings saved. Relay reachable and token accepted.");
+    else flash(`Saved, but relay answered ${res.status}.`);
   } catch {
     flash("Saved, but the relay could not be reached.");
   }
@@ -240,9 +260,9 @@ async function saveSettings(ev) {
 
 async function refreshHistory() {
   if (!state.uploader) return;
-  for (const h of state.history.filter((x) => x.status === "transcribing")) {
+  for (const h of state.history.filter((x) => ["uploading", "submitting", "transcribing"].includes(x.status))) {
     const meta = await state.uploader.status(h.id).catch(() => null);
-    if (meta && meta.status !== h.status) remember({ ...h, status: meta.status === "done" ? "done, in gOS" : meta.status });
+    if (meta && meta.status !== h.status) remember({ ...h, status: meta.status === "done" ? "done, in gOS" : meta.status === "failed" ? `failed: ${meta.error || "transcription"}` : meta.status });
   }
 }
 

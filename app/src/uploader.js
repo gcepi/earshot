@@ -1,7 +1,10 @@
 // Sends a session to the relay in order: create, chunks and markers as they
 // come, then finish. Every job retries with backoff until it lands, so a dead
 // spot in a building only delays the upload. Jobs live in memory: closing the
-// app mid-meeting loses what hasn't uploaded yet (each chunk is 30 s).
+// app mid-meeting loses what hasn't uploaded yet (each chunk is 30 s), so the
+// app refuses to exit or change settings while uploads are pending.
+
+const REQUEST_TIMEOUT_MS = 120_000; // a hung request should retry, not stall the queue forever
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -24,6 +27,7 @@ export class Uploader {
       method,
       headers: { Authorization: `Bearer ${this.token}`, ...headers },
       body,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -90,8 +94,8 @@ export class Uploader {
     });
   }
 
-  sendMarker(sessionId, offsetMs) {
-    const body = JSON.stringify({ offsetMs, kind: "action" });
+  sendMarker(sessionId, offsetMs, markerId) {
+    const body = JSON.stringify({ offsetMs, kind: "action", id: markerId });
     return this.#enqueue({ exec: () => this.#request("POST", `/sessions/${sessionId}/markers`, body, { "Content-Type": "application/json" }) });
   }
 

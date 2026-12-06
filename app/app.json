@@ -12,6 +12,10 @@
       "desc": "Records meetings from the glasses microphones when you long press to start."
     },
     {
+      "name": "phone-microphone",
+      "desc": "Records from the phone microphone instead, only if you pick it in settings."
+    },
+    {
       "name": "network",
       "desc": "Uploads meeting audio to your own relay for transcription.",
       "whitelist": [
