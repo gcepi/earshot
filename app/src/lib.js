@@ -144,3 +144,27 @@ export function inputKind(event) {
     default: return null;
   }
 }
+
+/**
+ * Caption text from live speech-to-text tokens (Soniox format). With one-way
+ * translation to English, speech in another language arrives twice: the spoken
+ * words ("original") and the English ("translation"). Speech already in English
+ * is not translated ("none", or "original" tagged en). Show what reads as
+ * English: translations, untranslated tokens, and English originals.
+ */
+export function captionTokens(tokens) {
+  return tokens.filter((t) => {
+    const st = t.translation_status;
+    if (!st || st === "none" || st === "translation") return true;
+    return st === "original" && (t.language === "en" || !t.language);
+  });
+}
+
+/** The last `max` characters of a caption, cut at a word boundary. */
+export function captionTail(text, max = 110) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  const tail = clean.slice(-max);
+  const cut = tail.indexOf(" ");
+  return cut >= 0 && cut < 20 ? tail.slice(cut + 1) : tail;
+}

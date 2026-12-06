@@ -58,3 +58,22 @@ test("tally marks: one line per flag, capped", () => {
   assert.equal(tallyMarks(3), "|||");
   assert.equal(tallyMarks(8), "||||| +3");
 });
+
+test("captionTokens keeps English speech and translations, drops foreign originals", async () => {
+  const { captionTokens } = await import("../src/lib.js");
+  const toks = [
+    { text: "Hola", translation_status: "original", language: "es" },
+    { text: "Hello", translation_status: "translation", language: "en" },
+    { text: " there", translation_status: "none", language: "en" },
+    { text: " okay", translation_status: "original", language: "en" },
+    { text: " plain" },
+  ];
+  assert.equal(captionTokens(toks).map((t) => t.text).join(""), "Hello there okay plain");
+});
+
+test("captionTail keeps the end of a long caption at a word boundary", async () => {
+  const { captionTail } = await import("../src/lib.js");
+  assert.equal(captionTail("short one"), "short one");
+  const out = captionTail("word ".repeat(60), 30);
+  assert.ok(out.length <= 30 && !out.startsWith(" ") && out.startsWith("word"));
+});
