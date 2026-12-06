@@ -9,7 +9,7 @@ G2 glasses ──Bluetooth──▶ Earshot app (inside the Even app on the iPho
                          relay/  Cloudflare Worker "earshot-relay" + R2 "earshot-audio"
                                │  signed WAV URL ──▶ Deepgram (speakers labelled) ──callback──┐
                                ▼                                                              │
-             gOS: 03 System/Inbox/Glasses/<date> <time> glasses.md  ◀── transcript note ◀─────┘
+             gOS: 03 System/Inbox/Glasses/<date> <time> glasses <id>.md ◀─ transcript note ◀───┘
                                │  fires
                                ▼
              gOS routine "Glasses inflow": import to Granola, act on taps and
@@ -75,7 +75,6 @@ Accept the tester invite, then install Earshot from the Even app. For quick iter
 
 ## Known limits
 
-- Uploads are held in memory; closing the app mid-meeting loses anything not yet uploaded (about 30 s plus whatever was queued offline).
+- Uploads are held in memory; force-quitting the app mid-meeting loses anything not yet uploaded (about 30 s plus whatever was queued offline). The app refuses to exit from the glasses while uploads are pending.
 - Android can suspend the app and stop the mic; it re-opens the mic on return to the foreground. iPhone keeps it running.
-- Two recordings starting in the same minute share a file name; the second overwrites the first note.
 - Speakers other than Graham are generic (`Speaker 2`, `Speaker 3`).
