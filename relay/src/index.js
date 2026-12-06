@@ -161,10 +161,12 @@ async function putMarker(request, env, id) {
 async function finish(request, url, env, id) {
   const meta = await readMeta(env, id);
   if (!meta) return json({ error: "unknown session" }, 404);
-  // retry-safe; "failed" falls through, so POST /finish again re-submits a failed transcription
-  if (["submitting", "transcribing", "done", "empty"].includes(meta.status)) return json(meta);
   const body = await request.json();
-  const chunkCount = Number(body.chunkCount);
+  // retry-safe; "failed" falls through, so POST /finish again re-submits a failed transcription.
+  // {"retry": true} also re-submits a session stuck in "transcribing" for over 10 minutes (lost callback).
+  const stuck = meta.status === "transcribing" && body.retry === true && Date.now() - Date.parse(meta.endedAt || meta.createdAt) > 10 * 60_000;
+  if (!stuck && ["submitting", "transcribing", "done", "empty"].includes(meta.status)) return json(meta);
+  const chunkCount = stuck || body.chunkCount === undefined ? Number(meta.chunkCount || 0) : Number(body.chunkCount);
   const chunks = await listAll(env, chunkPrefix(id));
   const have = new Set(chunks.map((o) => Number(o.key.slice(-6))));
   const missing = [];
@@ -176,7 +178,7 @@ async function finish(request, url, env, id) {
     return json(meta);
   }
 
-  meta.endedAt = body.endedAt || new Date().toISOString();
+  meta.endedAt = meta.endedAt || body.endedAt || new Date().toISOString();
   meta.chunkCount = chunkCount;
   const exp = Math.floor(Date.now() / 1000) + AUDIO_URL_TTL_SEC;
   const origin = env.PUBLIC_ORIGIN || url.origin;
@@ -275,7 +277,17 @@ async function sttCallback(request, url, env, ctx) {
   const note = buildNote({ session: meta, transcript: transcript || "(no speech detected)", ownerFound: owner !== null, durationSec: cursorMs / 1000 });
   const fileName = transcriptFileName(meta.startedAt, meta.id);
   const path = `${env.INBOX_PATH}/${fileName}`;
-  await commitToGitHub(env, path, note, `Glasses transcript ${fileName.replace(/\.md$/, "")}`);
+  try {
+    await commitToGitHub(env, path, note, `Glasses transcript ${fileName.replace(/\.md$/, "")}`);
+  } catch (err) {
+    // Keep the audio and mark the session failed, so POST /finish can re-run it once the cause is fixed.
+    meta.status = "failed";
+    meta.error = String(err.message || err).slice(0, 300);
+    meta.failedAt = new Date().toISOString();
+    await writeMeta(env, meta);
+    console.error(`note commit failed for ${id}: ${meta.error}`);
+    return new Response("ok"); // 2xx: retrying the same callback would hit the same error
+  }
 
   meta.status = "done";
   delete meta.error;
