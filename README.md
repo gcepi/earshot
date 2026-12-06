@@ -66,7 +66,7 @@ Accept the tester invite, then install Earshot from the Even app. For quick iter
 
 **3. Phone.** Open Earshot in the Even app, enter the relay address and APP_TOKEN, Save. It should say "Relay reachable."
 
-**4. Glasses inflow routine** (after gOS PR #78 merges): claude.ai/code/routines, name "Glasses inflow", repo gOS, connectors Granola, Google Calendar, Gmail, Todoist, prompt `Follow "03 System/Agent/routines/glasses-inflow.md" in the gOS repo.` Add an API trigger if offered and store it on the relay with `npx wrangler secret put ROUTINE_FIRE_URL` and `ROUTINE_FIRE_TOKEN`; add a fallback schedule every 2 hours, 8 AM to 8 PM.
+**4. Glasses inflow routine** (after gOS PR #78 merges): claude.ai/code/routines, name "Glasses inflow", repo gOS, connectors Granola, Google Calendar, Gmail, Todoist, prompt `Follow "03 System/Agent/routines/glasses-inflow.md" in the gOS repo.` Add an API trigger if offered and store it on the relay with `npx wrangler secret put ROUTINE_FIRE_URL` and `ROUTINE_FIRE_TOKEN`; add a fallback schedule 30 minutes before the C-3PO sweep, so anything a missed fire left behind is in Granola before the sweep reads it: cron `30 5,16 * * *` (the routine page's cron is UTC; that is 12:30 AM and 11:30 AM Eastern in winter, an hour later in summer). The fire call needs the `anthropic-version` and `anthropic-beta: experimental-cc-routine-2026-04-01` headers; the relay sends them.
 
 ## Tests
 

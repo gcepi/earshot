@@ -326,7 +326,7 @@ async function commitToGitHub(env, path, content, message) {
 }
 
 async function fireRoutine(env, path) {
-  if (env.DRY_RUN === "1" || !env.ROUTINE_FIRE_URL || !env.ROUTINE_FIRE_TOKEN) return; // the hourly fallback run picks it up
+  if (env.DRY_RUN === "1" || !env.ROUTINE_FIRE_URL || !env.ROUTINE_FIRE_TOKEN) return; // the scheduled fallback run picks it up
   const res = await fetch(env.ROUTINE_FIRE_URL, {
     method: "POST",
     headers: {
