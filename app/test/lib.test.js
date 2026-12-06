@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ChunkBuilder, formatElapsed, inputKind, isoWithOffset, toBytes } from "../src/lib.js";
+import { ChunkBuilder, formatElapsed, formatStopwatch, inputKind, isoWithOffset, tallyMarks, toBytes } from "../src/lib.js";
 
 const frame = (ms) => new Uint8Array(ms * 32); // 16 kHz 16-bit mono
 
@@ -44,4 +44,17 @@ test("toBytes accepts arrays and base64", () => {
 test("formatElapsed", () => {
   assert.equal(formatElapsed(12 * 60000), "12 min");
   assert.equal(formatElapsed(65 * 60000), "1h 05m");
+});
+
+test("stopwatch counts up from 0:00", () => {
+  assert.equal(formatStopwatch(0), "0:00");
+  assert.equal(formatStopwatch(7_400), "0:07");
+  assert.equal(formatStopwatch(754_000), "12:34");
+  assert.equal(formatStopwatch(3_723_000), "1:02:03");
+});
+
+test("tally marks: one line per flag, capped", () => {
+  assert.equal(tallyMarks(0), "");
+  assert.equal(tallyMarks(3), "|||");
+  assert.equal(tallyMarks(8), "||||| +3");
 });

@@ -67,6 +67,30 @@ test("buildTranscript labels the owner, numbers others, and interleaves markers"
   for (const l of lines) assert.match(l, /^[^\[\]]+ \[\d{1,2}:\d{2}(:\d{2})?\]: \S/);
 });
 
+test("buildTranscript merges a speaker's short fragments, but not across speakers, long gaps or markers", () => {
+  const text = buildTranscript({
+    utterances: [
+      { start: 0.0, end: 0.4, speaker: 0, transcript: "I" },
+      { start: 1.2, end: 1.9, speaker: 0, transcript: "don't like" },
+      { start: 2.5, end: 4.0, speaker: 0, transcript: "how it shows things." },
+      { start: 4.5, end: 6.0, speaker: 1, transcript: "Fair enough." },
+      { start: 6.5, end: 7.0, speaker: 0, transcript: "So" },
+      { start: 12.0, end: 13.0, speaker: 0, transcript: "after a long pause." },
+      { start: 13.5, end: 14.0, speaker: 0, transcript: "Claude," },
+      { start: 14.5, end: 16.0, speaker: 0, transcript: "add a task." },
+    ],
+    markers: [{ offsetMs: 14200, kind: "action" }],
+    ownerSpeaker: 0,
+  });
+  const lines = text.split("\n");
+  assert.equal(lines[0], "Graham [00:00]: I don't like how it shows things.");
+  assert.equal(lines[1], "Speaker 2 [00:04]: Fair enough.");
+  assert.equal(lines[2], "Graham [00:06]: So");
+  assert.equal(lines[3], "Graham [00:12]: after a long pause. Claude,");
+  assert.match(lines[4], /^Graham \(marker\) \[00:14\]/);
+  assert.equal(lines[5], "Graham [00:14]: add a task.");
+});
+
 test("file name uses the meeting's own local time", () => {
   assert.equal(transcriptFileName("2026-11-30T09:05:00-05:00"), "2026-11-30 0905 glasses.md");
   assert.equal(transcriptFileName("2026-11-30T09:05:00-05:00", "gmil3k2a0a1b2c3d4e5f6"), "2026-11-30 0905 glasses d4e5f6.md");

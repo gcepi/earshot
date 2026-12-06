@@ -4,7 +4,7 @@ Record an in-person meeting from Even G2 glasses, act on what Graham flagged, an
 
 ```
 G2 glasses ──Bluetooth──▶ Earshot app (inside the Even app on the iPhone)
-   long press: start/stop      │  30 s PCM chunks + "who is speaking" tags + tap markers
+   open: start, exit: stop     │  30 s PCM chunks + "who is speaking" tags + tap markers
    tap: flag for action        ▼
                          relay/  Cloudflare Worker "earshot-relay" + R2 "earshot-audio"
                                │  signed WAV URL ──▶ Deepgram (speakers labelled) ──callback──┐
@@ -25,7 +25,11 @@ Scoping doc: https://claude.ai/artifact/4kc4qAX7U1nZue6tdsua6W. The gOS side (in
 | `app/` | Even Hub app (SDK 0.0.16). HTML/JS in the Even app's WebView, built with Vite, packed with the Even Hub CLI. `src/main.js` is the glasses and phone UI, `src/uploader.js` a retrying upload queue, `src/lib.js` chunking and the speaker-role summary. `icon.png` follows Even's 24x24 icon rules. |
 | `relay/` | Cloudflare Worker. Stores chunks in R2, gives Deepgram a signed WAV URL, turns the callback into a Granola-format transcript, labels Graham's voice from the glasses' own self/other speaker tags, commits the note to gOS, fires the inflow routine, deletes the audio. `src/transcribe.js` is the swappable speech-to-text boundary. |
 
-Glasses controls: **long press** starts or stops; **tap** while recording flags the moment for action (or resumes a paused mic); **double tap** exits when idle.
+Glasses: Earshot claims no gesture for start/stop. **Opening Earshot starts a recording** (map whatever launch shortcut you like in Even's own settings), and the phone page has a Start/Stop button. While recording, a **tap** flags the moment for action (or resumes a paused mic) and **double tap** asks "Exit Earshot?": swipe to Yes and tap to stop, save and exit (No, another double tap, or 10 s of nothing keeps recording). When idle, a tap starts a new recording and double tap exits.
+
+Display: nearly empty on purpose. While recording, only a stopwatch counting up from 0:00 in the top right and one tally line per flag beside it (`12:34  ||`). A short "Mic paused" line appears if the mic drops, and the "Saving... / Transcribing now" confirmations show after you stop.
+
+Relay backstop: every 5 minutes the Worker finishes any session that is still "recording" but has had no audio for 5 minutes (force-quit, phone died, closed from the Even app), using the chunks that arrived.
 
 Tests: `npm test` in `app/` and `relay/`; CI runs both, packs the app and dry-runs the Worker deploy. The relay has also run end to end under `wrangler dev` with `DRY_RUN=1`.
 
@@ -70,11 +74,12 @@ Accept the tester invite, then install Earshot from the Even app. For quick iter
 
 ## Tests
 
-1. **Two minutes:** long press, talk with someone (or play a video), tap once, say "Claude, add a task to test Earshot", long press to stop. Expect a note in gOS `03 System/Inbox/Glasses/` within a few minutes. `npx wrangler tail` in `relay/` shows the flow.
+1. **Two minutes:** open Earshot (recording starts), talk with someone (or play a video), tap once, say "Claude, add a task to test Earshot", then double tap, swipe to Yes and tap. Expect a note in gOS `03 System/Inbox/Glasses/` within a few minutes. `npx wrangler tail` in `relay/` shows the flow.
 2. **One hour,** on a real meeting: recording survives the phone locking, battery drain is acceptable, and "Graham" lines really are Graham.
 
 ## Known limits
 
-- Uploads are held in memory; force-quitting the app mid-meeting loses anything not yet uploaded (about 30 s plus whatever was queued offline). The app refuses to exit from the glasses while uploads are pending.
+- Uploads are held in memory; force-quitting the app mid-meeting loses anything not yet uploaded (about 30 s plus whatever was queued offline); the relay's 5-minute backstop still files the rest. Exiting from the glasses waits for uploads to finish.
+- A Hub app runs only while its page is open in the Even app: leaving Earshot for another part of the Even app ends it (the Even app warns first). Even's built-in features such as Conversate run at the system level; the Hub SDK (0.0.16) offers no background mode for third-party apps.
 - Android can suspend the app and stop the mic; it re-opens the mic on return to the foreground. iPhone keeps it running.
 - Speakers other than Graham are generic (`Speaker 2`, `Speaker 3`).

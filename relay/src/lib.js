@@ -110,6 +110,9 @@ const oneLine = (t) => String(t || "").replace(/\s+/g, " ").trim();
  * Granola transcript text: one utterance per line as "Speaker [mm:ss]: text".
  * Tap markers become their own lines so the inflow routine can find them.
  */
+const MERGE_GAP_SEC = 2;
+const MERGE_MAX_SEC = 45;
+
 export function buildTranscript({ utterances, markers = [], ownerSpeaker = null, ownerName = "Graham" }) {
   // Deepgram numbers speakers from 0; Granola shows whatever label we send.
   const others = new Map();
@@ -118,12 +121,31 @@ export function buildTranscript({ utterances, markers = [], ownerSpeaker = null,
     if (!others.has(sp)) others.set(sp, `Speaker ${others.size + 2}`);
     return others.get(sp);
   };
-  const lines = [];
+  // Deepgram splits a speaker's turn at every short pause, so one sentence arrives as
+  // several 1-3 word utterances. Merge consecutive utterances from the same speaker
+  // when the gap is under MERGE_GAP_SEC, but never across a tap marker and never into
+  // a block longer than MERGE_MAX_SEC, so a marker still lands near the words it flags.
+  const markerTimes = markers.map((m) => m.offsetMs / 1000).sort((a, b) => a - b);
+  const blocks = [];
   for (const u of utterances) {
     const text = oneLine(u.transcript);
     if (!text) continue;
-    lines.push({ t: u.start, text: `${label(u.speaker)} [${fmtOffset(u.start)}]: ${text}` });
+    const end = Number.isFinite(u.end) ? u.end : u.start;
+    const b = blocks[blocks.length - 1];
+    const joinable =
+      b &&
+      b.speaker === u.speaker &&
+      u.start - b.end < MERGE_GAP_SEC &&
+      end - b.start <= MERGE_MAX_SEC &&
+      !markerTimes.some((t) => t > b.start && t <= u.start);
+    if (joinable) {
+      b.text += ` ${text}`;
+      b.end = Math.max(b.end, end);
+    } else {
+      blocks.push({ speaker: u.speaker, start: u.start, end, text });
+    }
   }
+  const lines = blocks.map((b) => ({ t: b.start, text: `${label(b.speaker)} [${fmtOffset(b.start)}]: ${b.text}` }));
   for (const m of markers) {
     const t = m.offsetMs / 1000;
     lines.push({ t, text: `${ownerName} (marker) [${fmtOffset(t)}]: [ACTION MARKER] ${ownerName} tapped the glasses to flag the surrounding conversation for action.` });

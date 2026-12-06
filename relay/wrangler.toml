@@ -16,8 +16,13 @@ DEEPGRAM_LANGUAGE = "en"
 GITHUB_REPO = "gcepi/gOS"
 GITHUB_BRANCH = "main"
 INBOX_PATH = "03 System/Inbox/Glasses"
-# Optional: set if the Worker sits behind a custom domain; defaults to the request origin.
-# PUBLIC_ORIGIN = "https://earshot-relay.example.workers.dev"
+# The Worker's public address. Requests use it for signed audio and callback URLs, and the
+# 5-minute backstop (which has no request to take an origin from) needs it.
+PUBLIC_ORIGIN = "https://earshot-relay.gcepica.workers.dev"
+
+# Backstop: finish sessions that went quiet without a finish call (see scheduled() in src/index.js).
+[triggers]
+crons = ["*/5 * * * *"]
 
 # Secrets, set with `npx wrangler secret put <NAME>` (never commit them):
 #   APP_TOKEN           long random string; also typed once into the phone app's settings

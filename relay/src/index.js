@@ -61,7 +61,40 @@ export default {
       return json({ error: String(err.message || err) }, 500);
     }
   },
+
+  // Backstop, every 5 minutes: a session still "recording" with no new audio for
+  // QUIET_MS (app force-quit, phone died, exit before the finish call) is finished
+  // here with whatever chunks arrived, so audio is never stranded.
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(finishQuietSessions(env).catch((err) => console.error("quiet-session sweep failed", err)));
+  },
 };
+
+const QUIET_MS = 5 * 60_000;
+
+async function finishQuietSessions(env, now = Date.now()) {
+  if (!env.PUBLIC_ORIGIN) return console.error("PUBLIC_ORIGIN is not set; skipping the quiet-session sweep");
+  const metas = (await listAll(env, "sessions/")).filter((o) => o.key.endsWith("/meta.json"));
+  for (const m of metas) {
+    if (now - m.uploaded.getTime() < QUIET_MS) continue; // meta just written: too new to judge
+    const id = m.key.split("/")[1];
+    const meta = await readMeta(env, id);
+    if (!meta || meta.status !== "recording") continue;
+    const chunks = await listAll(env, chunkPrefix(id));
+    const last = Math.max(Date.parse(meta.createdAt) || 0, ...chunks.map((o) => o.uploaded.getTime()));
+    if (now - last < QUIET_MS) continue;
+    // Count only the unbroken run from chunk 0; a later chunk past a gap could never be stitched in order.
+    const have = new Set(chunks.map((o) => Number(o.key.slice(-6))));
+    let chunkCount = 0;
+    while (have.has(chunkCount)) chunkCount++;
+    try {
+      const res = await finishSession(env, env.PUBLIC_ORIGIN, id, { chunkCount, endedAt: new Date(last).toISOString() });
+      console.log(`auto-finished quiet session ${id}: ${res.status}`);
+    } catch (err) {
+      console.error(`auto-finish failed for ${id}: ${err.message || err}`); // retried on the next sweep
+    }
+  }
+}
 
 /* ------------------------------------------------------------ auth + keys */
 
@@ -159,9 +192,12 @@ async function putMarker(request, env, id) {
 }
 
 async function finish(request, url, env, id) {
+  return finishSession(env, env.PUBLIC_ORIGIN || url.origin, id, await request.json());
+}
+
+async function finishSession(env, origin, id, body) {
   const meta = await readMeta(env, id);
   if (!meta) return json({ error: "unknown session" }, 404);
-  const body = await request.json();
   // retry-safe; "failed" falls through, so POST /finish again re-submits a failed transcription.
   // {"retry": true} also re-submits a session stuck in "transcribing" for over 10 minutes (lost callback).
   const stuck = meta.status === "transcribing" && body.retry === true && Date.now() - Date.parse(meta.endedAt || meta.createdAt) > 10 * 60_000;
@@ -181,7 +217,6 @@ async function finish(request, url, env, id) {
   meta.endedAt = meta.endedAt || body.endedAt || new Date().toISOString();
   meta.chunkCount = chunkCount;
   const exp = Math.floor(Date.now() / 1000) + AUDIO_URL_TTL_SEC;
-  const origin = env.PUBLIC_ORIGIN || url.origin;
   const audioUrl = `${origin}/audio/${id}.wav?exp=${exp}&sig=${await hmac(env, `audio:${id}:${exp}`)}`;
   const callbackUrl = `${origin}/stt-callback?session=${id}&sig=${await hmac(env, `callback:${id}`)}`;
   const resumeStatus = meta.status;

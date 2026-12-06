@@ -106,6 +106,21 @@ export function formatElapsed(ms) {
   return h > 0 ? `${h}h ${String(m % 60).padStart(2, "0")}m` : `${m} min`;
 }
 
+/** Stopwatch for the glasses: 0:07, 12:34, 1:02:03. */
+export function formatStopwatch(ms) {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = String(t % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+}
+
+/** One subtle tally line per flag, capped so the corner never overflows: "|||", "||||| +3". */
+export function tallyMarks(n, cap = 5) {
+  if (!n || n < 1) return "";
+  return n <= cap ? "|".repeat(n) : `${"|".repeat(cap)} +${n - cap}`;
+}
+
 /**
  * Normalise an EvenHub event into one input word. Event type numbers follow
  * the SDK's OsEventTypeList. Protobuf drops a zero value, so a text or system
