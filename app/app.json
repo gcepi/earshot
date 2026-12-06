@@ -2,7 +2,7 @@
   "package_id": "com.gcepi.earshot",
   "edition": "202601",
   "name": "Earshot",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "min_app_version": "2.2.10",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
@@ -10,6 +10,10 @@
     {
       "name": "g2-microphone",
       "desc": "Records meetings from the glasses microphones when you long press to start."
+    },
+    {
+      "name": "phone-microphone",
+      "desc": "Records from the phone microphone instead, only if you pick it in settings."
     },
     {
       "name": "network",

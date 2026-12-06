@@ -75,30 +75,33 @@ export function overlapMs(a, b, intervals) {
 /**
  * Which Deepgram speaker is the wearer? The glasses' own speaker-role signal
  * says when the wearer talks; the speaker whose utterances overlap it most
- * (as a share of their talk time) wins, if the share clears minShare.
- * Returns the Deepgram speaker number, or null when no one clears the bar.
+ * (as a share of their talk time) wins. To guard against a short interjection
+ * that happens to sit inside a self bucket, a candidate needs a real amount of
+ * talk time, and the winner has to clear minShare and beat the runner-up by
+ * minMargin. Otherwise this abstains (null), and the inflow routine then acts
+ * on tap markers only.
  */
-export function pickOwnerSpeaker(utterances, intervals, minShare = 0.4) {
+export function pickOwnerSpeaker(utterances, intervals, { minShare = 0.4, minMargin = 0.15, minTalkMs = 5000, minTalkFrac = 0.05 } = {}) {
   const stats = new Map();
+  let all = 0;
   for (const u of utterances) {
     const a = u.start * 1000;
     const b = u.end * 1000;
+    if (!(b > a)) continue;
     const s = stats.get(u.speaker) || { total: 0, self: 0 };
     s.total += b - a;
     s.self += overlapMs(a, b, intervals);
     stats.set(u.speaker, s);
+    all += b - a;
   }
-  let best = null;
-  let bestShare = minShare;
-  for (const [speaker, s] of stats) {
-    if (s.total <= 0) continue;
-    const share = s.self / s.total;
-    if (share >= bestShare) {
-      best = speaker;
-      bestShare = share;
-    }
-  }
-  return best;
+  const floor = Math.max(minTalkMs, all * minTalkFrac);
+  const ranked = [...stats]
+    .filter(([, s]) => s.total >= floor)
+    .map(([speaker, s]) => ({ speaker, share: s.self / s.total }))
+    .sort((x, y) => y.share - x.share);
+  if (!ranked.length || ranked[0].share < minShare) return null;
+  if (ranked.length > 1 && ranked[0].share - ranked[1].share < minMargin) return null;
+  return ranked[0].speaker;
 }
 
 const oneLine = (t) => String(t || "").replace(/\s+/g, " ").trim();
@@ -140,9 +143,11 @@ export function localParts(iso) {
   return { date: `${m[1]}-${m[2]}-${m[3]}`, hhmm: `${m[4]}${m[5]}`, time: `${m[4]}:${m[5]}` };
 }
 
-export function transcriptFileName(startedAt) {
+/** Unique per session (the id's random tail), so two meetings in one minute never share a note. */
+export function transcriptFileName(startedAt, sessionId) {
   const p = localParts(startedAt);
-  return `${p.date} ${p.hhmm} glasses.md`;
+  const tag = String(sessionId || "").replace(/[^A-Za-z0-9]/g, "").slice(-6);
+  return tag ? `${p.date} ${p.hhmm} glasses ${tag}.md` : `${p.date} ${p.hhmm} glasses.md`;
 }
 
 /** Vault note: frontmatter for the inflow routine, then the transcript in a fenced block. */

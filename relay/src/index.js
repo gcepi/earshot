@@ -134,7 +134,9 @@ async function getSession(env, id) {
 async function putChunk(request, env, id, seqRaw) {
   const seq = Number(seqRaw);
   if (!Number.isInteger(seq) || seq < 0 || seq > 99999) return json({ error: "bad seq" }, 400);
-  if (!(await readMeta(env, id))) return json({ error: "unknown session" }, 404);
+  const meta = await readMeta(env, id);
+  if (!meta) return json({ error: "unknown session" }, 404);
+  if (meta.status !== "recording") return json({ error: `session is ${meta.status}` }, 409);
   const roles = (request.headers.get("X-Roles") || "").replace(/[^sou]/g, "").slice(0, 1500);
   const bucketMs = String(Number(request.headers.get("X-Bucket-Ms")) || 500);
   const bytes = await request.arrayBuffer();
@@ -144,17 +146,23 @@ async function putChunk(request, env, id, seqRaw) {
 }
 
 async function putMarker(request, env, id) {
+  const meta = await readMeta(env, id);
+  if (!meta) return json({ error: "unknown session" }, 404);
+  if (meta.status !== "recording") return json({ error: `session is ${meta.status}` }, 409);
   const body = await request.json();
   const offsetMs = Math.max(0, Math.round(Number(body.offsetMs) || 0));
   const kind = "action"; // the only marker type today
-  await env.AUDIO.put(`${markerPrefix(id)}${String(offsetMs).padStart(10, "0")}-${crypto.randomUUID().slice(0, 8)}.json`, JSON.stringify({ offsetMs, kind }));
+  // The app sends one id per physical tap, so a retried upload overwrites itself instead of doubling the flag.
+  const markerId = /^[A-Za-z0-9_-]{4,40}$/.test(body.id || "") ? body.id : crypto.randomUUID().slice(0, 8);
+  await env.AUDIO.put(`${markerPrefix(id)}${String(offsetMs).padStart(10, "0")}-${markerId}.json`, JSON.stringify({ offsetMs, kind }));
   return json({ ok: true });
 }
 
 async function finish(request, url, env, id) {
   const meta = await readMeta(env, id);
   if (!meta) return json({ error: "unknown session" }, 404);
-  if (meta.status === "transcribing" || meta.status === "done") return json(meta); // retry-safe
+  // retry-safe; "failed" falls through, so POST /finish again re-submits a failed transcription
+  if (["submitting", "transcribing", "done", "empty"].includes(meta.status)) return json(meta);
   const body = await request.json();
   const chunkCount = Number(body.chunkCount);
   const chunks = await listAll(env, chunkPrefix(id));
@@ -174,7 +182,22 @@ async function finish(request, url, env, id) {
   const origin = env.PUBLIC_ORIGIN || url.origin;
   const audioUrl = `${origin}/audio/${id}.wav?exp=${exp}&sig=${await hmac(env, `audio:${id}:${exp}`)}`;
   const callbackUrl = `${origin}/stt-callback?session=${id}&sig=${await hmac(env, `callback:${id}`)}`;
-  const job = await provider(env).start(env, { audioUrl, callbackUrl });
+  const resumeStatus = meta.status;
+  meta.status = "submitting"; // claims the session so a concurrent finish does not submit twice
+  delete meta.error;
+  await writeMeta(env, meta);
+  let job;
+  try {
+    job = await provider(env).start(env, { audioUrl, callbackUrl });
+  } catch (err) {
+    meta.status = resumeStatus;
+    meta.error = String(err.message || err).slice(0, 300);
+    await writeMeta(env, meta);
+    throw err;
+  }
+  // A very fast callback may already have finished the session; never move it backwards.
+  const latest = await readMeta(env, id);
+  if (latest && (latest.status === "done" || latest.status === "failed")) return json(latest, 202);
   meta.status = "transcribing";
   meta.jobId = job.jobId;
   await writeMeta(env, meta);
@@ -215,8 +238,25 @@ async function sttCallback(request, url, env, ctx) {
   if (!meta) return new Response("unknown session", { status: 404 });
   if (meta.status === "done") return new Response("ok");
 
-  const result = await request.json();
-  const utterances = provider(env).parse(result);
+  const result = await request.json().catch(() => null);
+  const stt = provider(env);
+  const reqId = stt.requestId(result);
+  if (meta.jobId && reqId && reqId !== meta.jobId) {
+    console.error(`callback for ${id} carried request ${reqId}, expected ${meta.jobId}; ignored`);
+    return new Response("ignored");
+  }
+  let utterances;
+  try {
+    utterances = stt.parse(result);
+  } catch (err) {
+    // Keep the audio: no note, no delete. Re-run with POST /sessions/<id>/finish once the cause is fixed.
+    meta.status = "failed";
+    meta.error = String(err.message || err).slice(0, 300);
+    meta.failedAt = new Date().toISOString();
+    await writeMeta(env, meta);
+    console.error(`transcription failed for ${id}: ${meta.error}`);
+    return new Response("ok"); // 2xx so Deepgram stops retrying a result that will not change
+  }
 
   // Chunk start times come from byte offsets, so a mic pause shortens the timeline instead of drifting it.
   const chunkObjs = (await listAll(env, chunkPrefix(id), ["customMetadata"])).sort((a, b) => a.key.localeCompare(b.key));
@@ -233,10 +273,12 @@ async function sttCallback(request, url, env, ctx) {
   const transcript = buildTranscript({ utterances, markers, ownerSpeaker: owner, ownerName: env.OWNER_NAME || "Graham" });
   meta.markerCount = markers.length;
   const note = buildNote({ session: meta, transcript: transcript || "(no speech detected)", ownerFound: owner !== null, durationSec: cursorMs / 1000 });
-  const path = `${env.INBOX_PATH}/${transcriptFileName(meta.startedAt)}`;
-  await commitToGitHub(env, path, note, `Glasses transcript ${transcriptFileName(meta.startedAt).replace(/\.md$/, "")}`);
+  const fileName = transcriptFileName(meta.startedAt, meta.id);
+  const path = `${env.INBOX_PATH}/${fileName}`;
+  await commitToGitHub(env, path, note, `Glasses transcript ${fileName.replace(/\.md$/, "")}`);
 
   meta.status = "done";
+  delete meta.error;
   meta.notePath = path;
   meta.doneAt = new Date().toISOString();
   await writeMeta(env, meta);
@@ -264,16 +306,23 @@ async function commitToGitHub(env, path, content, message) {
     "User-Agent": "earshot-relay",
     "X-GitHub-Api-Version": "2022-11-28",
   };
-  // A same-minute rerun overwrites the earlier file, which needs its sha.
-  let sha;
-  const head = await fetch(`${api}?ref=${encodeURIComponent(env.GITHUB_BRANCH)}`, { headers });
-  if (head.ok) sha = (await head.json()).sha;
+  // Create only, never overwrite: the file name is unique per session, so an
+  // existing file means a repeated callback already committed it (and the
+  // routine may have marked it processed since).
   const res = await fetch(api, {
     method: "PUT",
     headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify({ message, content: toBase64(content), branch: env.GITHUB_BRANCH, ...(sha ? { sha } : {}) }),
+    body: JSON.stringify({ message, content: toBase64(content), branch: env.GITHUB_BRANCH }),
   });
-  if (!res.ok) throw new Error(`GitHub ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (res.ok) return;
+  if (res.status === 422) {
+    const head = await fetch(`${api}?ref=${encodeURIComponent(env.GITHUB_BRANCH)}`, { headers });
+    if (head.ok) {
+      console.log(`${path} already exists; leaving it as is`);
+      return;
+    }
+  }
+  throw new Error(`GitHub ${res.status}: ${(await res.text()).slice(0, 300)}`);
 }
 
 async function fireRoutine(env, path) {
