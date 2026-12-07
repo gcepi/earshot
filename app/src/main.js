@@ -1,15 +1,3 @@
-// Earshot for Even G2.
-//
-// Glasses: opening Earshot does not record. A tap starts recording (or the
-// phone's Start button); a tap while recording flags the moment for action.
-// Double tap while recording opens a centred, outlined "Exit Earshot?" box with
-// Yes and No stacked: scroll moves the selection, tap picks it. Yes stops,
-// saves and exits; idle, double tap just exits. The display stays almost
-// empty: a stopwatch and one tally line per flag in the top right. The phone page shows status and
-// holds the relay settings. Audio goes to the relay in 30 s chunks;
-// the relay transcribes it, commits the transcript to gOS, and a Claude
-// routine acts on Graham's explicit prompts and files it in Granola.
-
 import { AudioInputSource, StartUpPageCreateResult, waitForEvenAppBridge } from "@evenrealities/even_hub_sdk";
 import { ChunkBuilder, formatStopwatch, inputKind, isoWithOffset, newSessionId, tallyMarks, toBytes } from "./lib.js";
 import { Uploader } from "./uploader.js";
@@ -19,27 +7,25 @@ import { LiveCaptions } from "./live.js";
 // small stopwatch corner at the top right.
 const MAIN = { containerID: 1, containerName: "main" };
 const CORNER = { containerID: 2, containerName: "corner" };
-// Exit prompt page: an outlined box in the middle with a title and a Yes/No list.
-const BOX = { containerID: 3, containerName: "exitbox" };
-const CHOICES = { containerID: 4, containerName: "exitchoices" };
 const TAP_HOLD_MS = 350; // a double tap arrives as tap, tap, double tap: hold single taps this long
 const STALL_MS = 15_000; // no audio for this long while recording = mic paused
 const DISPLAY_TICK_MS = 1_000; // stopwatch; only the short corner text is resent, and only when it changes
 const CONFIRM_TIMEOUT_MS = 10_000; // an unanswered exit prompt closes itself (recording continues)
-const EXIT_AFTER_SAVE_MS = 3_500; // time to read the "Transcribing now" confirmation before exiting
 
 const DEFAULT_RELAY = "https://earshot-relay.gcepica.workers.dev";
 const $ = (id) => document.getElementById(id);
 
 const state = {
   bridge: null,
+  busy: "",
+  exitAfterSave: false,
   settings: { relayUrl: DEFAULT_RELAY, token: "", micSource: "glasses", live: false },
   live: null, // LiveCaptions while recording with live captions on
   caption: "", // latest caption text for the glasses
   uploader: null,
   rec: null, // { id, startedAt, builder, seq, markers, lastAudioAt, stalled }
   flash: null,
-  confirm: null, // { choice: "no" | "yes", timer } while the exit prompt is up
+  confirm: null, // timeout while the exit prompt is visible
   shown: {}, // last text sent to each container, so unchanged text is never resent over Bluetooth
   history: [],
 };
@@ -50,7 +36,8 @@ async function send(container, text) {
   if (state.shown[container.containerName] === text) return;
   state.shown[container.containerName] = text;
   if (!state.bridge) return;
-  await state.bridge.textContainerUpgrade({ ...container, content: text }).catch(() => {});
+  const ok = await state.bridge.textContainerUpgrade({ ...container, content: text }).catch(() => false);
+  if (!ok && state.shown[container.containerName] === text) delete state.shown[container.containerName];
 }
 
 function cornerText() {
@@ -64,7 +51,7 @@ function mainText() {
   const r = state.rec;
   let text = "";
   if (!configured()) text = "Earshot\n\nOpen the phone app to set\nthe relay address and token.";
-  else if (!r && !state.uploader?.pending && !state.flash) text = "Tap to start recording";
+  else if (!r && !state.uploader?.pending && !state.flash) text = "Tap to start recording\nDouble tap to exit";
   else if (r?.stalled) text = "Mic paused. Tap to resume.";
   else if (r && state.caption) text = state.caption;
   else if (!r && state.uploader?.pending) text = `Saving... ${state.uploader.pending} left\nKeep the phone online.`;
@@ -73,13 +60,7 @@ function mainText() {
 }
 
 function render() {
-  if (state.confirm) {
-    $("glasses-preview").textContent = "[ Exit Earshot? ]\n  Yes\n  No";
-    send(CORNER, cornerText());
-    renderPhone();
-    return;
-  }
-  const main = mainText();
+  const main = state.confirm ? "Save and exit?\nTap to save and exit\nDouble tap to keep recording" : state.busy || mainText();
   $("glasses-preview").textContent = [cornerText(), main].filter(Boolean).join("\n\n") || "(blank)";
   send(CORNER, cornerText());
   send(MAIN, main);
@@ -107,29 +88,6 @@ function normalPage() {
       { xPosition: 400, yPosition: 0, width: 176, height: 44, ...CORNER, content: "", isEventCapture: 0 },
     ],
   };
-}
-
-function exitPage() {
-  // Centred outlined box (title text) with the Yes/No list stacked inside it.
-  // Every container sets zOrderIndex because they overlap.
-  return {
-    containerTotalNum: 3,
-    textObject: [
-      { xPosition: 400, yPosition: 0, width: 176, height: 44, ...CORNER, content: cornerText(), isEventCapture: 0, zOrderIndex: 1 },
-      { xPosition: 168, yPosition: 54, width: 240, height: 180, ...BOX, content: "Exit Earshot?", borderWidth: 2, borderColor: 15, borderRadius: 8, paddingLength: 10, isEventCapture: 0, zOrderIndex: 2 },
-    ],
-    listObject: [
-      {
-        xPosition: 208, yPosition: 104, width: 160, height: 110, ...CHOICES, zOrderIndex: 3, isEventCapture: 1,
-        itemContainer: { itemCount: 2, itemWidth: 160, isItemSelectBorderEn: 1, itemName: ["Yes", "No"] },
-      },
-    ],
-  };
-}
-
-async function showPage(page) {
-  state.shown = {}; // a rebuilt page starts empty, so resend everything
-  await state.bridge.rebuildPageContainer(page).catch((e) => console.warn("rebuild failed", e));
 }
 
 /* ------------------------------------------------------------- recording */
@@ -175,7 +133,10 @@ function stopLive() {
 }
 
 async function startRecording() {
-  if (state.rec || !configured()) return;
+  if (state.rec || state.busy || state.uploader?.pending || !configured()) return;
+  state.busy = "Opening microphone…";
+  state.flash = null;
+  render();
   const rec = {
     id: newSessionId(),
     startMs: Date.now(),
@@ -190,6 +151,7 @@ async function startRecording() {
   state.rec = rec;
   state.uploader.startSession(rec).catch((e) => flash(`Relay refused start: ${e.message}`, 8000));
   const ok = await state.bridge.audioControl(true, micSource()).catch(() => false);
+  state.busy = "";
   if (!ok) {
     state.rec = null;
     flash("Could not open the mic.");
@@ -233,7 +195,11 @@ function flagAction() {
 /** Stops, flushes and finishes. Resolves true once the relay has the whole session. */
 async function stopRecording() {
   const r = state.rec;
-  if (!r) return false;
+  if (!r || state.busy) return false;
+  cancelTap();
+  closeConfirm();
+  state.busy = "Saving recording…";
+  render();
   state.rec = null; // first, so a second stop gesture during the await is a no-op
   stopLive();
   const endedAt = isoWithOffset();
@@ -253,13 +219,18 @@ async function stopRecording() {
     remember({ id: r.id, startedAt: r.startedAt, status: `failed: ${e.message}` });
     flash(`Save failed: ${e.message}`, 10000);
     return false;
+  } finally {
+    state.busy = "";
+    render();
   }
 }
 
 async function resumeMic() {
   const r = state.rec;
   if (!r) return;
-  await state.bridge.audioControl(true, micSource()).catch(() => {});
+  const ok = await state.bridge.audioControl(true, micSource()).catch(() => false);
+  if (state.rec !== r) return;
+  if (!ok) return flash("Microphone paused. Tap to retry.");
   r.lastAudioAt = Date.now();
   r.stalled = false;
   render();
@@ -276,21 +247,18 @@ setInterval(() => state.rec && render(), DISPLAY_TICK_MS);
 
 /* ----------------------------------------------------------------- input */
 
-async function openConfirm() {
+function openConfirm() {
   if (state.confirm) return;
-  state.confirm = { timer: setTimeout(() => closeConfirm(true), CONFIRM_TIMEOUT_MS) };
-  await showPage(exitPage());
+  state.confirm = { timer: setTimeout(() => closeConfirm(), CONFIRM_TIMEOUT_MS) };
+
   render();
 }
 
-async function closeConfirm(rerender = false) {
+function closeConfirm() {
   if (!state.confirm) return;
   clearTimeout(state.confirm.timer);
   state.confirm = null;
-  if (rerender) {
-    await showPage(normalPage());
-    render();
-  }
+  render();
 }
 
 // Single taps wait TAP_HOLD_MS so the first taps of a double tap never flag or start anything.
@@ -308,35 +276,54 @@ function cancelTap() {
 }
 
 async function exitApp() {
-  if (state.rec) {
-    const saved = await stopRecording();
-    if (!saved) return; // stay open: the error is on screen and the phone keeps retrying
-    await new Promise((res) => setTimeout(res, EXIT_AFTER_SAVE_MS));
+  cancelTap();
+  closeConfirm();
+  if (state.busy) {
+    if (state.busy === "Saving recording…") {
+      state.exitAfterSave = true;
+      render();
+    }
+    return;
   }
-  if (state.uploader?.pending) return flash("Still saving. Keep the phone online.");
-  await state.bridge.shutDownPageContainer(0);
+  if (state.rec) {
+    state.exitAfterSave = true;
+    await finishFromControls();
+    return;
+  }
+  if (state.uploader?.pending) return flash("Uploads pending. Keep Earshot open.");
+  state.busy = "Closing Earshot…";
+  render();
+  const closed = await state.bridge.shutDownPageContainer(0).catch(() => false);
+  state.busy = "";
+  if (!closed) flash("Could not close Earshot. Tap Exit to retry.", 8000);
+  else render();
 }
 
-async function onInput(kind, event) {
+async function finishFromControls() {
+  const saved = await stopRecording();
+  const exit = state.exitAfterSave;
+  state.exitAfterSave = false;
+  if (saved && exit) await exitApp();
+}
+
+async function onInput(kind) {
+  if (kind === "exit") {
+    cancelTap();
+    closeConfirm();
+    if (state.rec && !state.busy) return finishFromControls();
+    return;
+  }
+  if (state.busy) {
+    if (kind === "doubleClick") return exitApp();
+    return;
+  }
   if (state.confirm) {
-    switch (kind) {
-      case "scrollUp":
-      case "scrollDown":
-        // The list moves its own highlight; just keep the prompt open while choosing.
-        clearTimeout(state.confirm.timer);
-        state.confirm.timer = setTimeout(() => closeConfirm(true), CONFIRM_TIMEOUT_MS);
-        return;
-      case "click": {
-        const le = event?.listEvent;
-        const yes = le ? le.currentSelectItemName === "Yes" || le.currentSelectItemIndex === 0 : false;
-        await closeConfirm(true);
-        return yes ? exitApp() : undefined;
-      }
-      case "doubleClick":
-        return closeConfirm(true);
-      default:
-        break; // exit and lifecycle events fall through below
+    if (kind === "click") holdTap(() => state.confirm && exitApp());
+    if (kind === "doubleClick") {
+      cancelTap();
+      closeConfirm();
     }
+    return;
   }
   switch (kind) {
     case "click":
@@ -350,12 +337,6 @@ async function onInput(kind, event) {
       cancelTap();
       if (state.rec) return openConfirm();
       return exitApp();
-    case "exit":
-      // Closed from outside (the Even app's own exit): save what we have. If the
-      // page dies first, the relay's 5-minute backstop finishes the session.
-      closeConfirm();
-      if (state.rec) return stopRecording();
-      return;
     case "foreground":
       // Android can suspend the WebView; re-open the mic when we come back.
       if (state.rec) return resumeMic();
@@ -367,17 +348,23 @@ async function onInput(kind, event) {
 
 /* ------------------------------------------------------------ phone page */
 
+let renderedHistory;
 function renderPhone() {
   const r = state.rec;
-  $("status").textContent = r
+  $("notice").textContent = state.flash || "";
+  $("exit").textContent = state.exitAfterSave ? "Exiting after save…" : r ? "Save and exit" : "Exit Earshot";
+  $("exit").disabled = Boolean(state.exitAfterSave || (state.busy && state.busy !== "Saving recording…"));
+  $("status").textContent = state.busy || (r
     ? `Recording, ${formatStopwatch(Date.now() - r.startMs)}, ${r.markers} flags${r.stalled ? ", mic paused" : ""}`
     : configured()
       ? "Ready"
-      : "Add the relay settings below";
-  $("pending").textContent = state.uploader ? `${state.uploader.pending} uploads pending${state.uploader.lastError ? ` (retrying: ${state.uploader.lastError})` : ""}` : "";
-  $("toggle").textContent = r ? "Stop recording" : "Start recording";
-  $("toggle").disabled = !configured();
+      : "Connect your relay in Settings");
+  $("pending").textContent = state.uploader?.pending ? `${state.uploader.pending} uploads pending${state.uploader.lastError ? ` (retrying: ${state.uploader.lastError})` : ""}` : "";
+  $("toggle").textContent = state.busy || (r ? "Stop and save" : "Start recording");
+  $("toggle").disabled = Boolean(!configured() || state.busy || (!r && state.uploader?.pending));
   // Built with textContent: statuses can carry relay error text, which must never be parsed as HTML.
+  if (renderedHistory === state.history) return;
+  renderedHistory = state.history;
   $("history").replaceChildren(
     ...state.history
       .filter((h) => h && typeof h.startedAt === "string")
@@ -402,7 +389,8 @@ async function loadSettings() {
     const raw = await state.bridge.getLocalStorage("settings");
     if (raw) Object.assign(state.settings, JSON.parse(raw));
     const hist = await state.bridge.getLocalStorage("history");
-    if (hist) state.history = JSON.parse(hist);
+    const entries = hist && JSON.parse(hist);
+    if (Array.isArray(entries)) state.history = entries.filter(entry => entry && typeof entry.id === "string");
   } catch {
     /* first run */
   }
@@ -412,7 +400,7 @@ async function loadSettings() {
   $("live").checked = Boolean(state.settings.live);
   // First run: put Settings at the top, so it can be reached without scrolling
   // (the Even app's page view does not always scroll).
-  if (!configured()) document.querySelector("h1").after($("settings"));
+  $("settings-panel").open = !configured();
 }
 
 function makeUploader() {
@@ -421,16 +409,19 @@ function makeUploader() {
 
 async function saveSettings(ev) {
   ev.preventDefault();
-  if (state.rec) return flash("Stop recording before changing settings.");
+  if (state.rec || state.busy) return flash("Finish recording and saving before changing settings.");
   if (state.uploader?.pending) return flash("Wait for pending uploads before changing settings.");
   state.settings = { relayUrl: $("relayUrl").value.trim(), token: $("token").value.trim(), micSource: $("micSource").value, live: $("live").checked };
   await state.bridge.setLocalStorage("settings", JSON.stringify(state.settings));
+  flash("Checking relay…");
   makeUploader();
   try {
     // An authenticated probe: 404 (unknown session) means the token works, 401 means it doesn't.
     const res = await fetch(`${state.settings.relayUrl.replace(/\/+$/, "")}/sessions/tokencheck00`, {
       headers: { Authorization: `Bearer ${state.settings.token}` },
+      signal: AbortSignal.timeout(8000),
     });
+    if (res.status === 404 || res.ok) $("settings-panel").open = false;
     if (res.status === 401) flash("Saved, but the relay rejected the token. Check it before recording.", 10000);
     else if (res.status === 404 || res.ok) flash("Settings saved. Relay reachable and token accepted.");
     else flash(`Saved, but relay answered ${res.status}.`);
@@ -460,11 +451,12 @@ async function main() {
   state.bridge.onEvenHubEvent((event) => {
     if (event.audioEvent) return onAudio(event.audioEvent);
     const kind = inputKind(event);
-    if (kind) onInput(kind, event);
+    if (kind) onInput(kind);
   });
 
   $("settings").addEventListener("submit", saveSettings);
-  $("toggle").addEventListener("click", () => (state.rec ? stopRecording() : startRecording()));
+  $("toggle").addEventListener("click", () => { cancelTap(); return state.rec ? finishFromControls() : startRecording(); });
+  $("exit").addEventListener("click", exitApp);
   $("refresh").addEventListener("click", refreshHistory);
   render(); // opening Earshot never records on its own: tap on the glasses or Start on the phone
 }
