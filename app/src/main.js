@@ -26,23 +26,36 @@ const state = {
   rec: null, // { id, startedAt, builder, seq, markers, lastAudioAt, stalled }
   flash: null,
   confirm: null, // timeout while the exit prompt is visible
-  shown: {}, // last text sent to each container, so unchanged text is never resent over Bluetooth
   history: [],
 };
 
 /* ---------------------------------------------------------------- display */
 
+const display = new Map();
+
 async function send(container, text) {
-  if (state.shown[container.containerName] === text) return;
-  state.shown[container.containerName] = text;
-  if (!state.bridge) return;
-  const ok = await state.bridge.textContainerUpgrade({ ...container, content: text }).catch(() => false);
-  if (!ok && state.shown[container.containerName] === text) delete state.shown[container.containerName];
+  const name = container.containerName;
+  if (!display.has(name)) display.set(name, { shown: undefined, wanted: undefined, sending: false });
+  const view = display.get(name);
+  view.wanted = text;
+  if (!state.bridge || view.sending || view.shown === text) return;
+  view.sending = true;
+  try {
+    while (view.shown !== view.wanted) {
+      const content = view.wanted;
+      const ok = await state.bridge.textContainerUpgrade({ ...container, content }).catch(() => false);
+      if (ok) view.shown = content;
+      // If the host rejected the current text, let the next render retry.
+      if (!ok && view.wanted === content) break;
+    }
+  } finally {
+    view.sending = false;
+  }
 }
 
 function cornerText() {
   const r = state.rec;
-  if (!r) return "";
+  if (!r) return " "; // Send a space to clear the timer on hosts that ignore empty updates.
   const marks = tallyMarks(r.markers);
   return marks ? `${formatStopwatch(Date.now() - r.startMs)}  ${marks}` : formatStopwatch(Date.now() - r.startMs);
 }
@@ -54,6 +67,7 @@ function mainText() {
   else if (!r && !state.uploader?.pending && !state.flash) text = "Tap to start recording\nDouble tap to exit";
   else if (r?.stalled) text = "Mic paused. Tap to resume.";
   else if (r && state.caption) text = state.caption;
+  else if (r) text = "Recording";
   else if (!r && state.uploader?.pending) text = `Saving... ${state.uploader.pending} left\nKeep the phone online.`;
   if (state.flash) text = text ? `${state.flash}\n\n${text}` : state.flash;
   return text;
@@ -61,7 +75,7 @@ function mainText() {
 
 function render() {
   const main = state.confirm ? "Save and exit?\nTap to save and exit\nDouble tap to keep recording" : state.busy || mainText();
-  $("glasses-preview").textContent = [cornerText(), main].filter(Boolean).join("\n\n") || "(blank)";
+  $("glasses-preview").textContent = [cornerText().trim(), main].filter(Boolean).join("\n\n") || "(blank)";
   send(CORNER, cornerText());
   send(MAIN, main);
   renderPhone();
