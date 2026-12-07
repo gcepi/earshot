@@ -25,7 +25,7 @@ Scoping doc: https://claude.ai/artifact/4kc4qAX7U1nZue6tdsua6W. The gOS side (in
 | `app/` | Even Hub app (SDK 0.0.16). HTML/JS in the Even app's WebView, built with Vite, packed with the Even Hub CLI. `src/main.js` is the glasses and phone UI, `src/uploader.js` a retrying upload queue, `src/lib.js` chunking and the speaker-role summary. `icon.png` follows Even's 24x24 icon rules. |
 | `relay/` | Cloudflare Worker. Stores chunks in R2, gives Deepgram a signed WAV URL, turns the callback into a Granola-format transcript, labels Graham's voice from the glasses' own self/other speaker tags, commits the note to gOS, fires the inflow routine, deletes the audio. `src/transcribe.js` is the swappable speech-to-text boundary. |
 
-Glasses: Earshot claims no gesture for start/stop. **Opening Earshot never records on its own**: the glasses say "Tap to start recording", and the phone page has a Start/Stop button. While recording, a **tap** flags the moment for action (or resumes a paused mic). Taps wait about a third of a second so a double tap never leaves a stray flag. **Double tap** opens a centered, outlined "Exit Earshot?" box with Yes over No: scroll picks one, tap confirms (Yes stops, saves and exits; No, another double tap, or 10 s of nothing keeps recording). When idle, double tap exits.
+Glasses: Earshot claims no gesture for start/stop. **Opening Earshot never records on its own**: the glasses say "Tap to start recording", and the phone page has a Start/Stop button. While recording, a **tap** flags the moment for action (or resumes a paused mic). Taps wait about a third of a second so a double tap never leaves a stray flag. **Double tap** asks whether to save and exit. Tap to confirm, or double tap to keep recording. The phone also has a Save and exit button. When idle, double tap exits.
 
 **Live captions (optional, off by default):** tick "Live captions (translated to English)" on the phone. While recording, the glasses show a rolling caption of what is said, with any other language translated to English, about a second behind speech and refreshed at most about three times a second. It streams the same audio to Soniox (one model does transcription and translation; about $0.18 per hour) using a short-lived key the relay mints, so the Soniox key never reaches the phone. It is separate from the saved transcript: the Deepgram recording, gOS note and routine work exactly as before, and if captions fail the recording carries on with a one-line notice. Needs `SONIOX_API_KEY` on the relay. Recordings with no speech at all file nothing (no gOS note, no routine run).
 
@@ -77,7 +77,7 @@ Accept the tester invite, then install Earshot from the Even app. For quick iter
 
 ## Tests
 
-1. **Two minutes:** open Earshot and tap to start, talk with someone (or play a video), tap once, say "Claude, add a task to test Earshot", then double tap, keep Yes selected and tap. Expect a note in gOS `03 System/Inbox/Glasses/` within a few minutes. `npx wrangler tail` in `relay/` shows the flow.
+1. **Two minutes:** open Earshot and tap to start, talk with someone (or play a video), tap once, say "Claude, add a task to test Earshot", then double tap, then tap to confirm. Expect a note in gOS `03 System/Inbox/Glasses/` within a few minutes. `npx wrangler tail` in `relay/` shows the flow.
 2. **One hour,** on a real meeting: recording survives the phone locking, battery drain is acceptable, and "Graham" lines really are Graham.
 
 ## Known limits
