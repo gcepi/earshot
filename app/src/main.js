@@ -217,7 +217,7 @@ async function stopRecording() {
   state.rec = null; // first, so a second stop gesture during the await is a no-op
   stopLive();
   const endedAt = isoWithOffset();
-  const closed = await state.bridge.audioControl(false).catch(() => false);
+  const closed = await bridgeResult(state.bridge.audioControl(false));
   if (closed === false) console.warn("mic close was not confirmed");
   const last = r.builder.take();
   if (last) state.uploader.sendChunk(r.id, r.seq++, last).catch((e) => flash(`Last chunk rejected: ${e.message}`, 8000));
@@ -289,6 +289,21 @@ function cancelTap() {
   pendingTap = null;
 }
 
+// The native host can leave a bridge call unanswered during a page transition.
+async function bridgeResult(request, timeoutMs = 4000) {
+  let timer;
+  try {
+    return await Promise.race([
+      request,
+      new Promise(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); }),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function exitApp() {
   cancelTap();
   closeConfirm();
@@ -307,10 +322,13 @@ async function exitApp() {
   if (state.uploader?.pending) return flash("Uploads pending. Keep Earshot open.");
   state.busy = "Closing Earshot…";
   render();
-  const closed = await state.bridge.shutDownPageContainer(0).catch(() => false);
+  const closed = await bridgeResult(state.bridge.shutDownPageContainer(0));
+  // If immediate shutdown is unavailable, ask the host to show its exit prompt.
+  const prompted = !closed && await bridgeResult(state.bridge.shutDownPageContainer(1));
   state.busy = "";
-  if (!closed) flash("Could not close Earshot. Tap Exit to retry.", 8000);
-  else render();
+  if (closed) flash("Glasses view closed. Use Back to leave Earshot on the phone.", 8000);
+  else if (prompted) flash("Confirm Exit on the glasses.", 8000);
+  else flash("Even did not confirm exit. Try again or use Back in the Even app.", 10000);
 }
 
 async function finishFromControls() {
