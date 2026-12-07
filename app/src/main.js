@@ -25,7 +25,7 @@ const state = {
   uploader: null,
   rec: null, // { id, startedAt, builder, seq, markers, lastAudioAt, stalled }
   flash: null,
-  confirm: null, // timeout while the exit prompt is visible
+  confirm: null, // selection and timeout while the exit prompt is visible
   history: [],
 };
 
@@ -74,7 +74,10 @@ function mainText() {
 }
 
 function render() {
-  const main = state.confirm ? "Save and exit?\nTap to save and exit\nDouble tap to keep recording" : state.busy || mainText();
+  const confirm = state.confirm;
+  const main = confirm
+    ? ["Save and exit?", confirm.yes ? "Yes  <" : "Yes", confirm.yes ? "No" : "No  <", "Scroll to select · Tap to confirm"].join("\n")
+    : state.busy || mainText();
   $("glasses-preview").textContent = [cornerText().trim(), main].filter(Boolean).join("\n\n") || "(blank)";
   send(CORNER, cornerText());
   send(MAIN, main);
@@ -263,7 +266,7 @@ setInterval(() => state.rec && render(), DISPLAY_TICK_MS);
 
 function openConfirm() {
   if (state.confirm) return;
-  state.confirm = { timer: setTimeout(() => closeConfirm(), CONFIRM_TIMEOUT_MS) };
+  state.confirm = { yes: true, timer: setTimeout(closeConfirm, CONFIRM_TIMEOUT_MS) };
 
   render();
 }
@@ -350,7 +353,21 @@ async function onInput(kind) {
     return;
   }
   if (state.confirm) {
-    if (kind === "click") holdTap(() => state.confirm && exitApp());
+    if (kind === "scrollUp" || kind === "scrollDown") {
+      state.confirm.yes = kind === "scrollUp";
+      clearTimeout(state.confirm.timer);
+      state.confirm.timer = setTimeout(closeConfirm, CONFIRM_TIMEOUT_MS);
+      render();
+    }
+    if (kind === "click") {
+      const confirm = state.confirm;
+      const yes = confirm.yes;
+      holdTap(() => {
+        if (state.confirm !== confirm) return;
+        if (yes) return exitApp();
+        closeConfirm();
+      });
+    }
     if (kind === "doubleClick") {
       cancelTap();
       closeConfirm();
