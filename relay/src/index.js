@@ -60,6 +60,7 @@ export default {
       if (request.method === "PUT" && parts[2] === "chunks") return await putChunk(request, env, id, parts[3]);
       if (request.method === "POST" && parts[2] === "markers") return await putMarker(request, env, id);
       if (request.method === "POST" && parts[2] === "finish") return await finish(request, url, env, id);
+      if (request.method === "POST" && parts[2] === "discard") return await discard(env, id);
       return json({ error: "not found" }, 404);
     } catch (err) {
       console.error(err);
@@ -196,6 +197,21 @@ async function putMarker(request, env, id) {
   return json({ ok: true });
 }
 
+// "Send to Claude and Granola?" answered No: delete the audio and markers and file
+// nothing. Only a session that has not been sent for transcription can be discarded.
+async function discard(env, id) {
+  const meta = await readMeta(env, id);
+  if (!meta) return json({ error: "unknown session" }, 404);
+  if (meta.status === "discarded") return json(meta);
+  if (!["recording", "failed", "empty"].includes(meta.status)) return json({ error: `session is ${meta.status}` }, 409);
+  meta.status = "discarded"; // first, so late chunk uploads are refused and the quiet-session sweep skips it
+  meta.discardedAt = new Date().toISOString();
+  await writeMeta(env, meta);
+  const keys = [...(await listAll(env, chunkPrefix(id))), ...(await listAll(env, markerPrefix(id)))].map((o) => o.key);
+  for (let i = 0; i < keys.length; i += 1000) await env.AUDIO.delete(keys.slice(i, i + 1000));
+  return json(meta);
+}
+
 async function finish(request, url, env, id) {
   return finishSession(env, env.PUBLIC_ORIGIN || url.origin, id, await request.json());
 }
@@ -206,7 +222,7 @@ async function finishSession(env, origin, id, body) {
   // retry-safe; "failed" falls through, so POST /finish again re-submits a failed transcription.
   // {"retry": true} also re-submits a session stuck in "transcribing" for over 10 minutes (lost callback).
   const stuck = meta.status === "transcribing" && body.retry === true && Date.now() - Date.parse(meta.endedAt || meta.createdAt) > 10 * 60_000;
-  if (!stuck && ["submitting", "transcribing", "done", "empty"].includes(meta.status)) return json(meta);
+  if (!stuck && ["submitting", "transcribing", "done", "empty", "discarded"].includes(meta.status)) return json(meta);
   const chunkCount = stuck || body.chunkCount === undefined ? Number(meta.chunkCount || 0) : Number(body.chunkCount);
   const chunks = await listAll(env, chunkPrefix(id));
   const have = new Set(chunks.map((o) => Number(o.key.slice(-6))));

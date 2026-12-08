@@ -19,6 +19,7 @@ const state = {
   bridge: null,
   busy: "",
   exitAfterSave: false,
+  sendOnExit: undefined, // false when the exit prompt's "Send to Claude and Granola?" got No
   closing: false,
   closed: false,
   audioDelivered: false,
@@ -28,7 +29,7 @@ const state = {
   uploader: null,
   rec: null, // { id, startedAt, builder, seq, markers, lastAudioAt, stalled }
   flash: null,
-  confirm: null, // selection and timeout while the exit prompt is visible
+  confirm: null, // { step: "exit" | "send", yes, timer } while an outlined prompt is visible
   history: [],
 };
 
@@ -56,9 +57,14 @@ async function send(container, text) {
   }
 }
 
+function idle() {
+  return configured() && !state.rec && !state.busy && !state.flash && !state.uploader?.pending && !state.closing && !state.closed;
+}
+
 function cornerText() {
   const r = state.rec;
-  if (!r) return " "; // Send a space to clear the timer on hosts that ignore empty updates.
+  // A space clears the corner on hosts that ignore empty updates.
+  if (!r) return idle() && !state.confirm ? "Tap to start" : " ";
   const marks = tallyMarks(r.markers);
   return marks ? `${formatStopwatch(Date.now() - r.startMs)}  ${marks}` : formatStopwatch(Date.now() - r.startMs);
 }
@@ -67,7 +73,7 @@ function mainText() {
   const r = state.rec;
   let text = "";
   if (!configured()) text = "Earshot\n\nOpen the phone app to set\nthe relay address and token.";
-  else if (!r && !state.uploader?.pending && !state.flash) text = "Earshot";
+  else if (!r && !state.uploader?.pending && !state.flash) text = ""; // idle: only "Tap to start" in the corner
   else if (r?.stalled) text = "Mic paused. Tap to resume.";
   else if (r && state.caption) text = state.caption;
   else if (!r && state.uploader?.pending) text = `Saving... ${state.uploader.pending} left\nKeep the phone online.`;
@@ -77,8 +83,9 @@ function mainText() {
 
 function render() {
   const confirm = state.confirm;
+  const question = confirm?.step === "send" ? "Send to Claude\nand Granola?" : "Save and exit?";
   const prompt = confirm
-    ? ["Save and exit?", confirm.yes ? "Yes  <" : "Yes", confirm.yes ? "No" : "No  <"].join("\n")
+    ? [question, confirm.yes ? "Yes  <" : "Yes", confirm.yes ? "No" : "No  <"].join("\n")
     : " ";
   const main = confirm ? " " : (state.busy || mainText() || " ");
   const corner = cornerText();
@@ -102,15 +109,33 @@ function flash(msg, ms = 4000) {
 
 /* ---------------------------------------------------------------- pages */
 
-function normalPage() {
+// The same three text containers on every page; only the prompt's outline differs.
+// The main container keeps input capture throughout, so scrolling only moves the
+// selection and never scrolls the prompt. Its border can't change through a text
+// update, so showing or hiding the outline rebuilds the page with the current text.
+function page({ outline = false, main = "", corner = "", prompt = "" } = {}) {
+  const box = outline ? { borderWidth: 2, borderColor: 15, borderRadius: 8, paddingLength: 10 } : { borderWidth: 0 };
   return {
     containerTotalNum: 3,
     textObject: [
-      { xPosition: 0, yPosition: 48, width: 576, height: 240, ...MAIN, content: "", isEventCapture: 1, zOrderIndex: 1 },
-      { xPosition: 400, yPosition: 0, width: 176, height: 44, ...CORNER, content: "", isEventCapture: 0, zOrderIndex: 2 },
-      { xPosition: 192, yPosition: 84, width: 192, height: 120, ...EXIT_PROMPT, content: "", isEventCapture: 0, zOrderIndex: 3 },
+      { xPosition: 0, yPosition: 48, width: 576, height: 240, ...MAIN, content: main, isEventCapture: 1, zOrderIndex: 1 },
+      { xPosition: 376, yPosition: 0, width: 200, height: 44, ...CORNER, content: corner, isEventCapture: 0, zOrderIndex: 2 },
+      { xPosition: 178, yPosition: 64, width: 220, height: 150, ...EXIT_PROMPT, content: prompt, isEventCapture: 0, zOrderIndex: 3, ...box },
     ],
   };
+}
+
+const normalPage = () => page();
+
+let outlined = false;
+async function setOutline(on) {
+  if (outlined === on || !state.bridge || state.closing || state.closed) return;
+  outlined = on;
+  const text = (name) => display.get(name)?.wanted ?? "";
+  const ok = await bridgeResult(state.bridge.rebuildPageContainer(page({ outline: on, main: text("main"), corner: text("corner"), prompt: text("exitPrompt") })));
+  // A rebuilt page shows exactly what we passed; anything newer is resent on the next render.
+  for (const [name, view] of display) view.shown = ok ? text(name) : undefined;
+  if (!ok) console.warn("prompt outline rebuild was not confirmed");
 }
 
 /* ------------------------------------------------------------- recording */
@@ -226,6 +251,32 @@ function flagAction() {
   render(); // the new tally line in the corner is the confirmation
 }
 
+/** Stops without filing anything: no transcript, no gOS note, no routine run. */
+async function discardRecording() {
+  const r = state.rec;
+  if (!r || state.busy) return false;
+  cancelTap();
+  closeConfirm();
+  state.busy = "Discarding…";
+  render();
+  state.rec = null;
+  stopLive();
+  await bridgeResult(state.bridge.audioControl(false));
+  try {
+    await state.uploader.discard(r.id);
+    remember({ id: r.id, startedAt: r.startedAt, status: "discarded" });
+    flash("Discarded. Nothing sent.", 3000);
+    return true;
+  } catch (e) {
+    remember({ id: r.id, startedAt: r.startedAt, status: `discard failed: ${e.message}` });
+    flash(`Discard failed: ${e.message}`, 10000);
+    return false;
+  } finally {
+    state.busy = "";
+    render();
+  }
+}
+
 /** Stops, flushes and finishes. Resolves true once the relay has the whole session. */
 async function stopRecording() {
   const r = state.rec;
@@ -287,11 +338,11 @@ setInterval(() => state.rec && render(), DISPLAY_TICK_MS);
 
 /* ----------------------------------------------------------------- input */
 
-function openConfirm() {
-  if (state.confirm) return;
-  state.confirm = { yes: true, timer: setTimeout(closeConfirm, CONFIRM_TIMEOUT_MS) };
-
+function openConfirm(step = "exit") {
+  if (state.confirm) clearTimeout(state.confirm.timer);
+  state.confirm = { step, yes: true, timer: setTimeout(closeConfirm, CONFIRM_TIMEOUT_MS) };
   render();
+  void setOutline(true);
 }
 
 function closeConfirm() {
@@ -299,6 +350,7 @@ function closeConfirm() {
   clearTimeout(state.confirm.timer);
   state.confirm = null;
   render();
+  void setOutline(false);
 }
 
 // Single taps wait TAP_HOLD_MS so the first taps of a double tap never flag or start anything.
@@ -364,7 +416,9 @@ async function closeGlasses() {
 }
 
 async function finishFromControls() {
-  const saved = await stopRecording();
+  const send = state.sendOnExit !== false;
+  state.sendOnExit = undefined;
+  const saved = send ? await stopRecording() : await discardRecording();
   const exit = state.exitAfterSave;
   state.exitAfterSave = false;
   if (saved && exit) await exitApp();
@@ -393,8 +447,11 @@ async function onInput(kind) {
       }
     }
     if (kind === "click") {
-      if (state.confirm.yes) return exitApp();
-      return closeConfirm();
+      const { step, yes } = state.confirm;
+      if (step === "exit") return yes ? openConfirm("send") : closeConfirm();
+      // step "send": Yes files it as usual; No is the exit ramp that sends nothing.
+      state.sendOnExit = yes;
+      return exitApp();
     }
     if (kind === "doubleClick") {
       cancelTap();
@@ -469,6 +526,7 @@ function renderPhone() {
           recording: "Recording", uploading: "Uploading", submitting: "Submitting",
           transcribing: "Transcribing", done: "Filed in gOS", "done, in gOS": "Filed in gOS",
           empty: "Nothing recorded", "no speech, nothing filed": "No speech detected",
+          discarded: "Discarded, nothing sent",
         })[h.status] ?? String(h.status ?? "");
         li.append(when, status);
         return li;

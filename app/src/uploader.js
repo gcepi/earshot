@@ -109,7 +109,12 @@ export class Uploader {
     } });
   }
 
-  /** Short-lived key for live captions; the relay holds the real one. */
+  /** Queued after any pending chunks, so nothing lands once the relay has deleted the session's audio. */
+  discard(sessionId) {
+    return this.#enqueue({ exec: () => this.#request("POST", `/sessions/${sessionId}/discard`, "{}", { "Content-Type": "application/json" }) });
+  }
+
+    /** Short-lived key for live captions; the relay holds the real one. */
   liveToken() {
     return this.#request("POST", "/live-token");
   }
