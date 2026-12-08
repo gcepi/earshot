@@ -2,68 +2,69 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Earshot</title>
-    <style>
-      :root { color-scheme: light dark; font-family: -apple-system, system-ui, sans-serif; }
-      html { height: 100%; }
-      body { box-sizing: border-box; height: 100%; height: 100dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
-      body { margin: 0 auto; padding: 16px 16px max(24px, env(safe-area-inset-bottom)); max-width: 520px; }
-      h1 { font-size: 20px; margin: 0 0 12px; }
-      .card { border: 1px solid #8884; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
-      #status { font-weight: 600; }
-      #pending { color: #888; font-size: 13px; margin-top: 4px; }
-      pre { white-space: pre-wrap; font-size: 13px; background: #8881; padding: 10px; border-radius: 8px; margin: 0; }
-      label { display: block; font-size: 13px; margin: 10px 0 4px; }
-      input, select { width: 100%; box-sizing: border-box; padding: 9px; font-size: 16px; border-radius: 8px; border: 1px solid #8886; }
-      summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
-      #notice:empty { display: none; }
-      button { min-height: 44px; touch-action: manipulation; padding: 10px 14px; font-size: 16px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; margin-top: 12px; }
-      button.secondary { background: #8883; color: inherit; }
-      button:disabled { opacity: 0.5; }
-      ul { padding-left: 18px; margin: 6px 0 0; font-size: 14px; }
-    </style>
+    <link rel="stylesheet" href="/src/phone.css" />
   </head>
   <body>
-    <h1>Earshot <small>0.1.7</small></h1>
-    <div class="card">
-      <div id="status">Starting...</div>
-      <div id="pending"></div>
-      <p role="status" id="notice"></p>
-      <button id="toggle" disabled>Start recording</button>
-      <button id="exit" class="secondary" disabled>Exit Earshot</button>
-    </div>
-    <details id="settings-panel" class="card"><summary>Settings</summary>
-    <form id="settings">
-      <label for="relayUrl">Relay address</label>
-      <input id="relayUrl" type="url" placeholder="https://earshot-relay.your-account.workers.dev" autocomplete="off" />
-      <label for="token">Access token</label>
-      <input id="token" type="password" autocomplete="off" />
-      <label for="micSource">Microphone</label>
-      <select id="micSource">
-        <option value="glasses">Glasses (default)</option>
-        <option value="phone">Phone</option>
-      </select>
-      <label style="display:flex;gap:8px;align-items:center;margin-top:12px">
-        <input id="live" type="checkbox" style="width:auto;margin:0" />
-        Live captions (translated to English)
-      </label>
-      <button type="submit">Save</button>
-    </form>
-    </details>
-    <details class="card"><summary>Glasses controls</summary>
-      <p id="gesture-help"></p>
-      <div style="font-size:13px;color:#888;margin-bottom:6px">On the glasses</div>
-      <pre id="glasses-preview"></pre>
-    </details>
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <strong>Recent</strong>
-        <button id="refresh" class="secondary" style="margin:0">Refresh</button>
-      </div>
-      <ul id="history"></ul>
-    </div>
+    <main class="phone">
+      <header class="app-header">
+        <h1>Earshot</h1>
+        <p class="version"><span>Installed version</span> <strong>%EARSHOT_VERSION%</strong></p>
+      </header>
 
+      <section class="card recording" id="recording" aria-label="Recording controls">
+        <div class="recording-state" role="status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="status">Connecting to Even…</span>
+        </div>
+        <div id="recording-metrics" class="recording-metrics" hidden>
+          <span id="elapsed" class="elapsed" aria-label="Recording duration"></span>
+          <span id="flags" class="flags"></span>
+        </div>
+        <p id="gesture-help" class="muted"></p>
+        <div class="actions">
+          <button id="toggle" disabled>Start recording</button>
+          <button id="exit" class="secondary" disabled>Exit Earshot</button>
+        </div>
+        <p id="pending" class="muted"></p>
+        <p role="status" id="notice"></p>
+      </section>
+
+      <details id="settings-panel" class="card disclosure">
+        <summary>Settings</summary>
+        <form id="settings">
+          <label for="relayUrl">Relay address</label>
+          <input id="relayUrl" type="url" placeholder="https://earshot-relay.your-account.workers.dev" autocomplete="off" />
+          <label for="token">Access token</label>
+          <input id="token" type="password" autocomplete="off" />
+          <label for="micSource">Microphone</label>
+          <select id="micSource">
+            <option value="glasses">Glasses (default)</option>
+            <option value="phone">Phone</option>
+          </select>
+          <label class="check">
+            <input id="live" type="checkbox" />
+            Live captions in English
+          </label>
+          <button type="submit">Save settings</button>
+        </form>
+      </details>
+
+      <details class="card disclosure">
+        <summary>Glasses display</summary>
+        <pre id="glasses-preview" aria-label="Glasses screen preview">Connecting…</pre>
+      </details>
+
+      <section class="card" aria-labelledby="history-heading">
+        <div class="section-header">
+          <h2 id="history-heading">Recent recordings</h2>
+          <button id="refresh" class="secondary" disabled>Refresh</button>
+        </div>
+        <p id="history-empty" class="muted">No recordings yet.</p>
+        <ul id="history"></ul>
+      </section>
+    </main>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>
