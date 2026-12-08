@@ -25,24 +25,37 @@ const state = {
   uploader: null,
   rec: null, // { id, startedAt, builder, seq, markers, lastAudioAt, stalled }
   flash: null,
-  confirm: null, // timeout while the exit prompt is visible
-  shown: {}, // last text sent to each container, so unchanged text is never resent over Bluetooth
+  confirm: null, // selection and timeout while the exit prompt is visible
   history: [],
 };
 
 /* ---------------------------------------------------------------- display */
 
+const display = new Map();
+
 async function send(container, text) {
-  if (state.shown[container.containerName] === text) return;
-  state.shown[container.containerName] = text;
-  if (!state.bridge) return;
-  const ok = await state.bridge.textContainerUpgrade({ ...container, content: text }).catch(() => false);
-  if (!ok && state.shown[container.containerName] === text) delete state.shown[container.containerName];
+  const name = container.containerName;
+  if (!display.has(name)) display.set(name, { shown: undefined, wanted: undefined, sending: false });
+  const view = display.get(name);
+  view.wanted = text;
+  if (!state.bridge || view.sending || view.shown === text) return;
+  view.sending = true;
+  try {
+    while (view.shown !== view.wanted) {
+      const content = view.wanted;
+      const ok = await state.bridge.textContainerUpgrade({ ...container, content }).catch(() => false);
+      if (ok) view.shown = content;
+      // If the host rejected the current text, let the next render retry.
+      if (!ok && view.wanted === content) break;
+    }
+  } finally {
+    view.sending = false;
+  }
 }
 
 function cornerText() {
   const r = state.rec;
-  if (!r) return "";
+  if (!r) return " "; // Send a space to clear the timer on hosts that ignore empty updates.
   const marks = tallyMarks(r.markers);
   return marks ? `${formatStopwatch(Date.now() - r.startMs)}  ${marks}` : formatStopwatch(Date.now() - r.startMs);
 }
@@ -54,14 +67,18 @@ function mainText() {
   else if (!r && !state.uploader?.pending && !state.flash) text = "Tap to start recording\nDouble tap to exit";
   else if (r?.stalled) text = "Mic paused. Tap to resume.";
   else if (r && state.caption) text = state.caption;
+  else if (r) text = "Recording";
   else if (!r && state.uploader?.pending) text = `Saving... ${state.uploader.pending} left\nKeep the phone online.`;
   if (state.flash) text = text ? `${state.flash}\n\n${text}` : state.flash;
   return text;
 }
 
 function render() {
-  const main = state.confirm ? "Save and exit?\nTap to save and exit\nDouble tap to keep recording" : state.busy || mainText();
-  $("glasses-preview").textContent = [cornerText(), main].filter(Boolean).join("\n\n") || "(blank)";
+  const confirm = state.confirm;
+  const main = confirm
+    ? ["Save and exit?", confirm.yes ? "Yes  <" : "Yes", confirm.yes ? "No" : "No  <", "Scroll to select · Tap to confirm"].join("\n")
+    : state.busy || mainText();
+  $("glasses-preview").textContent = [cornerText().trim(), main].filter(Boolean).join("\n\n") || "(blank)";
   send(CORNER, cornerText());
   send(MAIN, main);
   renderPhone();
@@ -203,7 +220,7 @@ async function stopRecording() {
   state.rec = null; // first, so a second stop gesture during the await is a no-op
   stopLive();
   const endedAt = isoWithOffset();
-  const closed = await state.bridge.audioControl(false).catch(() => false);
+  const closed = await bridgeResult(state.bridge.audioControl(false));
   if (closed === false) console.warn("mic close was not confirmed");
   const last = r.builder.take();
   if (last) state.uploader.sendChunk(r.id, r.seq++, last).catch((e) => flash(`Last chunk rejected: ${e.message}`, 8000));
@@ -249,7 +266,7 @@ setInterval(() => state.rec && render(), DISPLAY_TICK_MS);
 
 function openConfirm() {
   if (state.confirm) return;
-  state.confirm = { timer: setTimeout(() => closeConfirm(), CONFIRM_TIMEOUT_MS) };
+  state.confirm = { yes: true, timer: setTimeout(closeConfirm, CONFIRM_TIMEOUT_MS) };
 
   render();
 }
@@ -275,6 +292,21 @@ function cancelTap() {
   pendingTap = null;
 }
 
+// The native host can leave a bridge call unanswered during a page transition.
+async function bridgeResult(request, timeoutMs = 4000) {
+  let timer;
+  try {
+    return await Promise.race([
+      request,
+      new Promise(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); }),
+    ]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function exitApp() {
   cancelTap();
   closeConfirm();
@@ -293,10 +325,13 @@ async function exitApp() {
   if (state.uploader?.pending) return flash("Uploads pending. Keep Earshot open.");
   state.busy = "Closing Earshot…";
   render();
-  const closed = await state.bridge.shutDownPageContainer(0).catch(() => false);
+  const closed = await bridgeResult(state.bridge.shutDownPageContainer(0));
+  // If immediate shutdown is unavailable, ask the host to show its exit prompt.
+  const prompted = !closed && await bridgeResult(state.bridge.shutDownPageContainer(1));
   state.busy = "";
-  if (!closed) flash("Could not close Earshot. Tap Exit to retry.", 8000);
-  else render();
+  if (closed) flash("Glasses view closed. Use Back to leave Earshot on the phone.", 8000);
+  else if (prompted) flash("Confirm Exit on the glasses.", 8000);
+  else flash("Even did not confirm exit. Try again or use Back in the Even app.", 10000);
 }
 
 async function finishFromControls() {
@@ -318,7 +353,21 @@ async function onInput(kind) {
     return;
   }
   if (state.confirm) {
-    if (kind === "click") holdTap(() => state.confirm && exitApp());
+    if (kind === "scrollUp" || kind === "scrollDown") {
+      state.confirm.yes = kind === "scrollUp";
+      clearTimeout(state.confirm.timer);
+      state.confirm.timer = setTimeout(closeConfirm, CONFIRM_TIMEOUT_MS);
+      render();
+    }
+    if (kind === "click") {
+      const confirm = state.confirm;
+      const yes = confirm.yes;
+      holdTap(() => {
+        if (state.confirm !== confirm) return;
+        if (yes) return exitApp();
+        closeConfirm();
+      });
+    }
     if (kind === "doubleClick") {
       cancelTap();
       closeConfirm();
