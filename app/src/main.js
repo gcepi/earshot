@@ -19,6 +19,9 @@ const state = {
   bridge: null,
   busy: "",
   exitAfterSave: false,
+  closing: false,
+  closed: false,
+  audioDelivered: false,
   settings: { relayUrl: DEFAULT_RELAY, token: "", micSource: "glasses", live: false },
   live: null, // LiveCaptions while recording with live captions on
   caption: "", // latest caption text for the glasses
@@ -38,12 +41,12 @@ async function send(container, text) {
   if (!display.has(name)) display.set(name, { shown: undefined, wanted: undefined, sending: false });
   const view = display.get(name);
   view.wanted = text;
-  if (!state.bridge || view.sending || view.shown === text) return;
+  if (!state.bridge || state.closing || state.closed || view.sending || view.shown === text) return;
   view.sending = true;
   try {
-    while (view.shown !== view.wanted) {
+    while (!state.closing && !state.closed && view.shown !== view.wanted) {
       const content = view.wanted;
-      const ok = await state.bridge.textContainerUpgrade({ ...container, content }).catch(() => false);
+      const ok = await bridgeResult(state.bridge.textContainerUpgrade({ ...container, content }));
       if (ok) view.shown = content;
       // If the host rejected the current text, let the next render retry.
       if (!ok && view.wanted === content) break;
@@ -64,7 +67,7 @@ function mainText() {
   const r = state.rec;
   let text = "";
   if (!configured()) text = "Earshot\n\nOpen the phone app to set\nthe relay address and token.";
-  else if (!r && !state.uploader?.pending && !state.flash) text = "Tap to start recording\nDouble tap to exit";
+  else if (!r && !state.uploader?.pending && !state.flash) text = "Earshot";
   else if (r?.stalled) text = "Mic paused. Tap to resume.";
   else if (r && state.caption) text = state.caption;
   else if (r) text = "Recording";
@@ -153,6 +156,7 @@ async function startRecording() {
   if (state.rec || state.busy || state.uploader?.pending || !configured()) return;
   state.busy = "Opening microphone…";
   state.flash = null;
+  state.audioDelivered = false;
   render();
   const rec = {
     id: newSessionId(),
@@ -167,7 +171,10 @@ async function startRecording() {
   };
   state.rec = rec;
   state.uploader.startSession(rec).catch((e) => flash(`Relay refused start: ${e.message}`, 8000));
-  const ok = await state.bridge.audioControl(true, micSource()).catch(() => false);
+  // A PCM frame proves capture is active even when the host delays its reply.
+  const firstFrame = new Promise(resolve => { rec.confirmAudio = () => resolve(true); });
+  const ok = await Promise.race([state.bridge.audioControl(true, micSource()).catch(() => false), firstFrame]);
+  delete rec.confirmAudio;
   state.busy = "";
   if (!ok) {
     state.rec = null;
@@ -183,7 +190,10 @@ function sendChunk(chunk) {
   const r = state.rec;
   if (!chunk || !r) return;
   const seq = r.seq++;
-  state.uploader.sendChunk(r.id, seq, chunk).catch((e) => flash(`Chunk ${seq} rejected: ${e.message}`, 8000));
+  state.uploader.sendChunk(r.id, seq, chunk).catch((e) => {
+    r.uploadError = e;
+    flash(`Chunk ${seq} rejected: ${e.message}`, 8000);
+  });
 }
 
 function onAudio(audio) {
@@ -191,6 +201,7 @@ function onAudio(audio) {
   if (!r) return;
   const pcm = toBytes(audio.audioPcm);
   if (!pcm.length) return;
+  r.confirmAudio?.();
   r.lastAudioAt = Date.now();
   if (r.stalled) {
     r.stalled = false;
@@ -205,7 +216,10 @@ function flagAction() {
   if (!r) return;
   r.markers += 1;
   const markerId = `m${r.markers}${Math.random().toString(36).slice(2, 8)}`; // one id per tap, so a retry can't double it
-  state.uploader.sendMarker(r.id, r.builder.elapsedMs, markerId).catch((e) => flash(`Flag ${r.markers} not saved: ${e.message}`, 8000));
+  state.uploader.sendMarker(r.id, r.builder.elapsedMs, markerId).catch((e) => {
+    r.uploadError = e;
+    flash(`Flag not saved: ${e.message}`, 8000);
+  });
   render(); // the new tally line in the corner is the confirmation
 }
 
@@ -217,17 +231,23 @@ async function stopRecording() {
   closeConfirm();
   state.busy = "Saving recording…";
   render();
-  state.rec = null; // first, so a second stop gesture during the await is a no-op
+  const last = r.builder.take();
+  sendChunk(last);
+  state.rec = null;
   stopLive();
   const endedAt = isoWithOffset();
   const closed = await bridgeResult(state.bridge.audioControl(false));
   if (closed === false) console.warn("mic close was not confirmed");
-  const last = r.builder.take();
-  if (last) state.uploader.sendChunk(r.id, r.seq++, last).catch((e) => flash(`Last chunk rejected: ${e.message}`, 8000));
   remember({ id: r.id, startedAt: r.startedAt, status: "uploading" });
   flash("Stopped. Saving...");
   try {
-    const meta = await state.uploader.finish(r.id, endedAt, r.seq);
+    const meta = await state.uploader.finish(r.id, endedAt, r.seq, () => {
+      // The FIFO has delivered every preceding chunk and marker. The relay
+      // can finish an interrupted request through its quiet-session sweep.
+      state.audioDelivered = !r.uploadError;
+      if (state.audioDelivered && state.exitAfterSave) void closeGlasses();
+    });
+    if (r.uploadError) throw r.uploadError;
     remember({ id: r.id, startedAt: r.startedAt, status: meta.status });
     if (meta.status === "empty") flash("Nothing was recorded.", 6000);
     else flash("Uploaded. Transcribing now; check gOS and Granola shortly.", 6000);
@@ -313,6 +333,7 @@ async function exitApp() {
   if (state.busy) {
     if (state.busy === "Saving recording…") {
       state.exitAfterSave = true;
+      if (state.audioDelivered) return closeGlasses();
       render();
     }
     return;
@@ -323,15 +344,20 @@ async function exitApp() {
     return;
   }
   if (state.uploader?.pending) return flash("Uploads pending. Keep Earshot open.");
-  state.busy = "Closing Earshot…";
-  render();
+  return closeGlasses();
+}
+
+async function closeGlasses() {
+  if (state.closing || state.closed) return;
+  state.closing = true;
+  state.exitAfterSave = false;
+  renderPhone();
   const closed = await bridgeResult(state.bridge.shutDownPageContainer(0));
-  // If immediate shutdown is unavailable, ask the host to show its exit prompt.
   const prompted = !closed && await bridgeResult(state.bridge.shutDownPageContainer(1));
-  state.busy = "";
-  if (closed) flash("Glasses view closed. Use Back to leave Earshot on the phone.", 8000);
-  else if (prompted) flash("Confirm Exit on the glasses.", 8000);
-  else flash("Even did not confirm exit. Try again or use Back in the Even app.", 10000);
+  state.closed = Boolean(closed);
+  state.closing = false;
+  if (closed) renderPhone();
+  else flash(prompted ? "Confirm Exit on the glasses." : "Even did not confirm exit. Retry Exit.", 8000);
 }
 
 async function finishFromControls() {
@@ -342,6 +368,7 @@ async function finishFromControls() {
 }
 
 async function onInput(kind) {
+  if (state.closing || state.closed) return;
   if (kind === "exit") {
     cancelTap();
     closeConfirm();
@@ -360,13 +387,8 @@ async function onInput(kind) {
       render();
     }
     if (kind === "click") {
-      const confirm = state.confirm;
-      const yes = confirm.yes;
-      holdTap(() => {
-        if (state.confirm !== confirm) return;
-        if (yes) return exitApp();
-        closeConfirm();
-      });
+      if (state.confirm.yes) return exitApp();
+      return closeConfirm();
     }
     if (kind === "doubleClick") {
       cancelTap();
@@ -400,17 +422,18 @@ async function onInput(kind) {
 let renderedHistory;
 function renderPhone() {
   const r = state.rec;
-  $("notice").textContent = state.flash || "";
+  $("gesture-help").textContent = state.closed || state.closing || state.busy ? "" : r ? "Tap to flag a moment. Double tap to end the meeting." : "Tap to start a recording.";
+  $("notice").textContent = state.closed ? "Glasses view closed. Use Back to leave Earshot on the phone." : state.flash || "";
   $("exit").textContent = state.exitAfterSave ? "Exiting after save…" : r ? "Save and exit" : "Exit Earshot";
-  $("exit").disabled = Boolean(state.exitAfterSave || (state.busy && state.busy !== "Saving recording…"));
-  $("status").textContent = state.busy || (r
+  $("exit").disabled = Boolean(state.closed || state.closing || state.exitAfterSave || (state.busy && state.busy !== "Saving recording…"));
+  $("status").textContent = (state.closed ? "Meeting closed" : state.closing ? "Closing glasses…" : "") || state.busy || (r
     ? `Recording, ${formatStopwatch(Date.now() - r.startMs)}, ${r.markers} flags${r.stalled ? ", mic paused" : ""}`
     : configured()
       ? "Ready"
       : "Connect your relay in Settings");
   $("pending").textContent = state.uploader?.pending ? `${state.uploader.pending} uploads pending${state.uploader.lastError ? ` (retrying: ${state.uploader.lastError})` : ""}` : "";
   $("toggle").textContent = state.busy || (r ? "Stop and save" : "Start recording");
-  $("toggle").disabled = Boolean(!configured() || state.busy || (!r && state.uploader?.pending));
+  $("toggle").disabled = Boolean(state.closed || state.closing || !configured() || state.busy || (!r && state.uploader?.pending));
   // Built with textContent: statuses can carry relay error text, which must never be parsed as HTML.
   if (renderedHistory === state.history) return;
   renderedHistory = state.history;
