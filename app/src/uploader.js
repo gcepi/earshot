@@ -99,9 +99,14 @@ export class Uploader {
     return this.#enqueue({ exec: () => this.#request("POST", `/sessions/${sessionId}/markers`, body, { "Content-Type": "application/json" }) });
   }
 
-  finish(sessionId, endedAt, chunkCount) {
+  finish(sessionId, endedAt, chunkCount, onUploadsSettled) {
     const body = JSON.stringify({ endedAt, chunkCount });
-    return this.#enqueue({ exec: () => this.#request("POST", `/sessions/${sessionId}/finish`, body, { "Content-Type": "application/json" }) });
+    return this.#enqueue({ exec: () => {
+      const request = this.#request("POST", `/sessions/${sessionId}/finish`, body, { "Content-Type": "application/json" });
+      onUploadsSettled?.();
+      onUploadsSettled = undefined;
+      return request;
+    } });
   }
 
   /** Short-lived key for live captions; the relay holds the real one. */
