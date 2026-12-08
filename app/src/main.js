@@ -3,10 +3,10 @@ import { ChunkBuilder, formatStopwatch, inputKind, isoWithOffset, newSessionId, 
 import { Uploader } from "./uploader.js";
 import { LiveCaptions } from "./live.js";
 
-// Two text containers on the 576x288 display: messages (captures input) and the
-// small stopwatch corner at the top right.
+// Fixed positions on the 576x288 glasses display.
 const MAIN = { containerID: 1, containerName: "main" };
 const CORNER = { containerID: 2, containerName: "corner" };
+const EXIT_PROMPT = { containerID: 3, containerName: "exitPrompt" };
 const TAP_HOLD_MS = 350; // a double tap arrives as tap, tap, double tap: hold single taps this long
 const STALL_MS = 15_000; // no audio for this long while recording = mic paused
 const DISPLAY_TICK_MS = 1_000; // stopwatch; only the short corner text is resent, and only when it changes
@@ -70,7 +70,6 @@ function mainText() {
   else if (!r && !state.uploader?.pending && !state.flash) text = "Earshot";
   else if (r?.stalled) text = "Mic paused. Tap to resume.";
   else if (r && state.caption) text = state.caption;
-  else if (r) text = "Recording";
   else if (!r && state.uploader?.pending) text = `Saving... ${state.uploader.pending} left\nKeep the phone online.`;
   if (state.flash) text = text ? `${state.flash}\n\n${text}` : state.flash;
   return text;
@@ -78,12 +77,15 @@ function mainText() {
 
 function render() {
   const confirm = state.confirm;
-  const main = confirm
-    ? ["Save and exit?", confirm.yes ? "Yes  <" : "Yes", confirm.yes ? "No" : "No  <", "Scroll to select · Tap to confirm"].join("\n")
-    : state.busy || mainText();
-  $("glasses-preview").textContent = [cornerText().trim(), main].filter(Boolean).join("\n\n") || "(blank)";
-  send(CORNER, cornerText());
+  const prompt = confirm
+    ? ["Save and exit?", confirm.yes ? "Yes  <" : "Yes", confirm.yes ? "No" : "No  <"].join("\n")
+    : " ";
+  const main = confirm ? " " : (state.busy || mainText() || " ");
+  const corner = cornerText();
+  $("glasses-preview").textContent = [corner.trim(), confirm ? prompt : main.trim()].filter(Boolean).join("\n\n") || "(blank)";
+  send(CORNER, corner);
   send(MAIN, main);
+  send(EXIT_PROMPT, prompt);
   renderPhone();
 }
 
@@ -102,10 +104,11 @@ function flash(msg, ms = 4000) {
 
 function normalPage() {
   return {
-    containerTotalNum: 2,
+    containerTotalNum: 3,
     textObject: [
-      { xPosition: 0, yPosition: 48, width: 576, height: 240, ...MAIN, content: "", isEventCapture: 1 },
-      { xPosition: 400, yPosition: 0, width: 176, height: 44, ...CORNER, content: "", isEventCapture: 0 },
+      { xPosition: 0, yPosition: 48, width: 576, height: 240, ...MAIN, content: "", isEventCapture: 1, zOrderIndex: 1 },
+      { xPosition: 400, yPosition: 0, width: 176, height: 44, ...CORNER, content: "", isEventCapture: 0, zOrderIndex: 2 },
+      { xPosition: 192, yPosition: 84, width: 192, height: 120, ...EXIT_PROMPT, content: "", isEventCapture: 0, zOrderIndex: 3 },
     ],
   };
 }
@@ -381,10 +384,13 @@ async function onInput(kind) {
   }
   if (state.confirm) {
     if (kind === "scrollUp" || kind === "scrollDown") {
-      state.confirm.yes = kind === "scrollUp";
+      const yes = kind === "scrollUp";
       clearTimeout(state.confirm.timer);
       state.confirm.timer = setTimeout(closeConfirm, CONFIRM_TIMEOUT_MS);
-      render();
+      if (state.confirm.yes !== yes) {
+        state.confirm.yes = yes;
+        render();
+      }
     }
     if (kind === "click") {
       if (state.confirm.yes) return exitApp();
@@ -427,6 +433,7 @@ function renderPhone() {
   $("recording").dataset.state = recording
     ? (r.stalled ? "attention" : "recording")
     : (ready && !state.busy && !state.closed && !state.closing ? "ready" : "attention");
+  $("recording-state").hidden = Boolean(recording && !r.stalled);
   $("recording-metrics").hidden = !recording;
   if (recording) {
     $("elapsed").textContent = formatStopwatch(Date.now() - r.startMs);
