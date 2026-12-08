@@ -422,29 +422,48 @@ async function onInput(kind) {
 let renderedHistory;
 function renderPhone() {
   const r = state.rec;
-  $("gesture-help").textContent = state.closed || state.closing || state.busy ? "" : r ? "Tap to flag a moment. Double tap to end the meeting." : "Tap to start a recording.";
+  const recording = Boolean(r && !state.busy && !state.closed && !state.closing);
+  const ready = configured();
+  $("recording").dataset.state = recording
+    ? (r.stalled ? "attention" : "recording")
+    : (ready && !state.busy && !state.closed && !state.closing ? "ready" : "attention");
+  $("recording-metrics").hidden = !recording;
+  if (recording) {
+    $("elapsed").textContent = formatStopwatch(Date.now() - r.startMs);
+    $("flags").textContent = `${r.markers} ${r.markers === 1 ? "flag" : "flags"}`;
+  }
+  $("gesture-help").textContent = recording
+    ? (r.stalled ? "Tap the glasses to resume." : "Tap the glasses to flag a moment. Double tap to end.")
+    : (ready && !state.closed && !state.closing && !state.busy && !state.uploader?.pending
+      ? "You can also tap the glasses to start."
+      : "");
   $("notice").textContent = state.closed ? "Glasses view closed. Use Back to leave Earshot on the phone." : state.flash || "";
   $("exit").textContent = state.exitAfterSave ? "Exiting after save…" : r ? "Save and exit" : "Exit Earshot";
   $("exit").disabled = Boolean(state.closed || state.closing || state.exitAfterSave || (state.busy && state.busy !== "Saving recording…"));
-  $("status").textContent = (state.closed ? "Meeting closed" : state.closing ? "Closing glasses…" : "") || state.busy || (r
-    ? `Recording, ${formatStopwatch(Date.now() - r.startMs)}, ${r.markers} flags${r.stalled ? ", mic paused" : ""}`
-    : configured()
-      ? "Ready"
-      : "Connect your relay in Settings");
+  $("status").textContent = (state.closed ? "Meeting closed" : state.closing ? "Closing glasses…" : "") || state.busy || (recording
+    ? (r.stalled ? "Microphone paused" : "Recording")
+    : ready ? "Ready to record" : "Connect your relay in Settings");
   $("pending").textContent = state.uploader?.pending ? `${state.uploader.pending} uploads pending${state.uploader.lastError ? ` (retrying: ${state.uploader.lastError})` : ""}` : "";
   $("toggle").textContent = state.busy || (r ? "Stop and save" : "Start recording");
   $("toggle").disabled = Boolean(state.closed || state.closing || !configured() || state.busy || (!r && state.uploader?.pending));
   // Built with textContent: statuses can carry relay error text, which must never be parsed as HTML.
   if (renderedHistory === state.history) return;
   renderedHistory = state.history;
+  const entries = state.history.filter((h) => h && typeof h.startedAt === "string");
+  $("history-empty").hidden = entries.length > 0;
   $("history").replaceChildren(
-    ...state.history
-      .filter((h) => h && typeof h.startedAt === "string")
+    ...entries
       .map((h) => {
         const li = document.createElement("li");
         const when = document.createElement("strong");
         when.textContent = h.startedAt.slice(0, 16).replace("T", " ");
-        li.append(when, ` ${String(h.status ?? "")}`);
+        const status = document.createElement("span");
+        status.textContent = ({
+          recording: "Recording", uploading: "Uploading", submitting: "Submitting",
+          transcribing: "Transcribing", done: "Filed in gOS", "done, in gOS": "Filed in gOS",
+          empty: "Nothing recorded", "no speech, nothing filed": "No speech detected",
+        })[h.status] ?? String(h.status ?? "");
+        li.append(when, status);
         return li;
       }),
   );
@@ -529,7 +548,18 @@ async function main() {
   $("settings").addEventListener("submit", saveSettings);
   $("toggle").addEventListener("click", () => { cancelTap(); return state.rec ? finishFromControls() : startRecording(); });
   $("exit").addEventListener("click", exitApp);
-  $("refresh").addEventListener("click", refreshHistory);
+  const refresh = $("refresh");
+  refresh.disabled = false;
+  refresh.addEventListener("click", async () => {
+    refresh.disabled = true;
+    refresh.textContent = "Refreshing…";
+    try {
+      await refreshHistory();
+    } finally {
+      refresh.textContent = "Refresh";
+      refresh.disabled = false;
+    }
+  });
   render(); // opening Earshot never records on its own: tap on the glasses or Start on the phone
 }
 

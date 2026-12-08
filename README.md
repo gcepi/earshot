@@ -69,7 +69,7 @@ npm run pack && npm run create           # later versions: bump version in app.j
 npx evenhub promote 0.1.0 --to beta
 npx evenhub testers add <your Even account email>
 ```
-Accept the tester invite, then install Earshot from the Even app. For quick iteration instead: `npm run dev`, then `npm run qr` and scan from the Even app (phone and Mac on the same Wi-Fi).
+Accept the tester invite, then install Earshot from the Even app. Earshot shows **Installed version** at the top of the phone screen, using the version in `app.json`. To send an update to beta testers, upload the new package, promote that version to beta, and update Earshot in the Even app. A GitHub merge or a local package build alone does not update the beta. For quick iteration instead: `npm run dev`, then `npm run qr` and scan from the Even app (phone and Mac on the same Wi-Fi).
 
 **3. Phone.** Open Earshot in the Even app, enter the relay address and APP_TOKEN, Save. It should say "Relay reachable."
 
