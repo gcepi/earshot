@@ -64,7 +64,7 @@ function idle() {
 function cornerText() {
   const r = state.rec;
   // A space clears the corner on hosts that ignore empty updates.
-  if (!r) return idle() && !state.confirm ? "Tap to start" : " ";
+  if (!r) return idle() && !state.confirm ? "Tap to start\nrecording" : " ";
   const marks = tallyMarks(r.markers);
   return marks ? `${formatStopwatch(Date.now() - r.startMs)}  ${marks}` : formatStopwatch(Date.now() - r.startMs);
 }
@@ -73,7 +73,7 @@ function mainText() {
   const r = state.rec;
   let text = "";
   if (!configured()) text = "Earshot\n\nOpen the phone app to set\nthe relay address and token.";
-  else if (!r && !state.uploader?.pending && !state.flash) text = ""; // idle: only "Tap to start" in the corner
+  else if (!r && !state.uploader?.pending && !state.flash) text = ""; // idle: only "Tap to start recording" in the corner
   else if (r?.stalled) text = "Mic paused. Tap to resume.";
   else if (r && state.caption) text = state.caption;
   else if (!r && state.uploader?.pending) text = `Saving... ${state.uploader.pending} left\nKeep the phone online.`;
@@ -119,7 +119,7 @@ function page({ outline = false, main = "", corner = "", prompt = "" } = {}) {
     containerTotalNum: 3,
     textObject: [
       { xPosition: 0, yPosition: 48, width: 576, height: 240, ...MAIN, content: main, isEventCapture: 1, zOrderIndex: 1 },
-      { xPosition: 376, yPosition: 0, width: 200, height: 44, ...CORNER, content: corner, isEventCapture: 0, zOrderIndex: 2 },
+      { xPosition: 376, yPosition: 0, width: 200, height: 80, ...CORNER, content: corner, isEventCapture: 0, zOrderIndex: 2 },
       { xPosition: 178, yPosition: 64, width: 220, height: 150, ...EXIT_PROMPT, content: prompt, isEventCapture: 0, zOrderIndex: 3, ...box },
     ],
   };
