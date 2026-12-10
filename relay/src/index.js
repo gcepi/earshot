@@ -50,6 +50,12 @@ export default {
         return await liveToken(env);
       }
 
+      // "Pull now", e.g. from an Apple Shortcut: runs the inflow routine on demand.
+      if (parts[0] === "pull" && request.method === "POST") {
+        if (!(await bearerOk(request, env))) return json({ error: "unauthorized" }, 401);
+        return await pullNow(env);
+      }
+
       if (parts[0] !== "sessions") return json({ error: "not found" }, 404);
       if (!(await bearerOk(request, env))) return json({ error: "unauthorized" }, 401);
 
@@ -427,7 +433,25 @@ async function commitToGitHub(env, path, content, message) {
   throw new Error(`GitHub ${res.status}: ${(await res.text()).slice(0, 300)}`);
 }
 
-async function fireRoutine(env, path) {
+// Fires the inflow routine now. The routine token stays on the relay; the caller
+// only needs the app token. Recordings still in flight are listed so a pull made
+// right after stopping can say the transcript isn't ready yet.
+async function pullNow(env) {
+  if (!env.ROUTINE_FIRE_URL || !env.ROUTINE_FIRE_TOKEN) return json({ error: "routine fire URL and token are not set on the relay" }, 503);
+  const inFlight = [];
+  const recent = Date.now() - 6 * 3600_000; // older sessions are long finished or swept
+  for (const m of (await listAll(env, "sessions/")).filter((o) => o.key.endsWith("/meta.json") && o.uploaded.getTime() > recent)) {
+    const meta = await readMeta(env, m.key.split("/")[1]);
+    if (meta && ["recording", "submitting", "transcribing"].includes(meta.status)) inFlight.push(meta.status);
+  }
+  await fireRoutine(env, null, "Manual pull: process any new glasses transcripts.");
+  const message = inFlight.length
+    ? `Routine started. ${inFlight.length} recording${inFlight.length > 1 ? "s are" : " is"} still being transcribed and will file on its own when ready.`
+    : "Routine started.";
+  return json({ ok: true, inFlight: inFlight.length, message }, 202);
+}
+
+async function fireRoutine(env, path, text = `New glasses transcript: ${path}`) {
   if (env.DRY_RUN === "1" || !env.ROUTINE_FIRE_URL || !env.ROUTINE_FIRE_TOKEN) return; // the scheduled fallback run picks it up
   const res = await fetch(env.ROUTINE_FIRE_URL, {
     method: "POST",
@@ -437,7 +461,7 @@ async function fireRoutine(env, path) {
       "anthropic-beta": "experimental-cc-routine-2026-04-01",
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ text: `New glasses transcript: ${path}` }),
+    body: JSON.stringify({ text }),
   });
   if (!res.ok) throw new Error(`Routine fire ${res.status}: ${(await res.text()).slice(0, 200)}`);
 }
