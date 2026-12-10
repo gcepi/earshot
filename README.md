@@ -75,6 +75,8 @@ Accept the tester invite, then install Earshot from the Even app. Earshot shows 
 
 **4. Glasses inflow routine** (after gOS PR #78 merges): claude.ai/code/routines, name "Glasses inflow", repo gOS, connectors Granola, Google Calendar, Gmail, Todoist, prompt `Follow "03 System/Agent/routines/glasses-inflow.md" in the gOS repo.` Add an API trigger if offered and store it on the relay with `npx wrangler secret put ROUTINE_FIRE_URL` and `ROUTINE_FIRE_TOKEN`; add a fallback schedule 30 minutes before the C-3PO sweep, so anything a missed fire left behind is in Granola before the sweep reads it: cron `30 5,16 * * *` (the routine page's cron is UTC; that is 12:30 AM and 11:30 AM Eastern in winter, an hour later in summer). The fire call needs the `anthropic-version` and `anthropic-beta: experimental-cc-routine-2026-04-01` headers; the relay sends them.
 
+**Pull now (Apple Shortcut):** `POST /pull` with `Authorization: Bearer <APP_TOKEN>` fires the inflow routine on demand, so the routine token never leaves the relay. It answers 202 with a `message` that also says how many recordings are still being transcribed.
+
 ## Tests
 
 1. **Two minutes:** open Earshot from the glasses menu (recording starts on its own), talk with someone (or play a video), tap once, say "Claude, add a task to test Earshot", then double tap and tap Yes twice (save and exit, then send). Expect a note in gOS `03 System/Inbox/Glasses/` within a few minutes. `npx wrangler tail` in `relay/` shows the flow.
