@@ -12,6 +12,10 @@ const TAP_HOLD_MS = 350; // a double tap arrives as tap, tap, double tap: hold s
 const STALL_MS = 15_000; // no audio for this long while recording = mic paused
 const DISPLAY_TICK_MS = 1_000; // stopwatch; only the short corner text is resent, and only when it changes
 const CONFIRM_TIMEOUT_MS = 10_000; // an unanswered exit prompt closes itself (recording continues)
+// Save and exit waits this long for the relay to accept the finish call before
+// closing the page. Closing kills the request in flight, and the relay's
+// quiet-session sweep then files the transcript 5 to 12 minutes late.
+const FINISH_GRACE_MS = 10_000;
 
 const DEFAULT_RELAY = "https://earshot-relay.gcepica.workers.dev";
 const $ = (id) => document.getElementById(id);
@@ -24,6 +28,7 @@ const state = {
   closing: false,
   closed: false,
   audioDelivered: false,
+  finishSettled: false, // the relay answered the finish call, or FINISH_GRACE_MS ran out
   settings: { relayUrl: DEFAULT_RELAY, token: "", micSource: "glasses", live: false },
   live: null, // LiveCaptions while recording with live captions on
   caption: "", // latest caption text for the glasses
@@ -192,6 +197,7 @@ async function startRecording() {
   state.busy = "Opening microphone…";
   state.flash = null;
   state.audioDelivered = false;
+  state.finishSettled = false;
   render();
   const rec = {
     id: newSessionId(),
@@ -301,19 +307,28 @@ async function stopRecording() {
   if (closed === false) console.warn("mic close was not confirmed");
   remember({ id: r.id, startedAt: r.startedAt, status: "uploading" });
   flash("Stopped. Saving...");
+  let grace;
   try {
     const meta = await state.uploader.finish(r.id, endedAt, r.seq, () => {
-      // The FIFO has delivered every preceding chunk and marker. The relay
-      // can finish an interrupted request through its quiet-session sweep.
+      // The FIFO has delivered every preceding chunk and marker. Give the finish
+      // call FINISH_GRACE_MS to land; past that, exit anyway and let the relay's
+      // quiet-session sweep finish the session.
       state.audioDelivered = !r.uploadError;
-      if (state.audioDelivered && state.exitAfterSave) void closeGlasses();
+      if (!state.audioDelivered) return;
+      grace = setTimeout(() => {
+        state.finishSettled = true;
+        if (state.exitAfterSave) void closeGlasses();
+      }, FINISH_GRACE_MS);
     });
+    clearTimeout(grace);
+    state.finishSettled = true;
     if (r.uploadError) throw r.uploadError;
     remember({ id: r.id, startedAt: r.startedAt, status: meta.status });
     if (meta.status === "empty") flash("Nothing was recorded.", 6000);
     else flash("Uploaded. Transcribing now; check gOS and Granola shortly.", 6000);
     return true;
   } catch (e) {
+    clearTimeout(grace);
     remember({ id: r.id, startedAt: r.startedAt, status: `failed: ${e.message}` });
     flash(`Save failed: ${e.message}`, 10000);
     return false;
@@ -395,7 +410,7 @@ async function exitApp() {
   if (state.busy) {
     if (state.busy === "Saving recording…") {
       state.exitAfterSave = true;
-      if (state.audioDelivered) return closeGlasses();
+      if (state.audioDelivered && state.finishSettled) return closeGlasses();
       render();
     }
     return;
