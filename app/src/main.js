@@ -7,7 +7,6 @@ import { LiveCaptions } from "./live.js";
 const MAIN = { containerID: 1, containerName: "main" };
 const CORNER = { containerID: 2, containerName: "corner" };
 const EXIT_PROMPT = { containerID: 3, containerName: "exitPrompt" };
-const HINT = { containerID: 4, containerName: "hint" }; // idle "Tap to start recording", top right
 const TAP_HOLD_MS = 350; // a double tap arrives as tap, tap, double tap: hold single taps this long
 const STALL_MS = 15_000; // no audio for this long while recording = mic paused
 const DISPLAY_TICK_MS = 1_000; // stopwatch; only the short corner text is resent, and only when it changes
@@ -19,6 +18,26 @@ const FINISH_GRACE_MS = 10_000;
 
 const DEFAULT_RELAY = "https://earshot-relay.gcepica.workers.dev";
 const $ = (id) => document.getElementById(id);
+// Opening Earshot from the glasses menu starts recording; opening it from the
+// phone's app menu waits for the phone's Start button. The Even app pushes the
+// source once, after the page loads, possibly before the bridge is ready, so
+// listen on window from the first line. No answer in time counts as the phone.
+const LAUNCH_SOURCE_WAIT_MS = 3_000;
+let launchSource = null;
+const launchListeners = [];
+function setLaunchSource(raw) {
+  if (launchSource || !raw) return;
+  launchSource = /glass/i.test(String(raw)) ? "glassesMenu" : "appMenu";
+  launchListeners.splice(0).forEach((fn) => fn(launchSource));
+}
+window.addEventListener("evenAppLaunchSource", (e) => setLaunchSource(e.detail?.launchSource ?? e.detail));
+function waitForLaunchSource() {
+  if (launchSource) return Promise.resolve(launchSource);
+  return new Promise((resolve) => {
+    launchListeners.push(resolve);
+    setTimeout(() => resolve(launchSource || "appMenu"), LAUNCH_SOURCE_WAIT_MS);
+  });
+}
 
 const state = {
   bridge: null,
@@ -63,10 +82,6 @@ async function send(container, text) {
   }
 }
 
-function idle() {
-  return configured() && !state.rec && !state.busy && !state.flash && !state.uploader?.pending && !state.closing && !state.closed;
-}
-
 function cornerText() {
   const r = state.rec;
   // A space clears the corner on hosts that ignore empty updates.
@@ -75,15 +90,11 @@ function cornerText() {
   return marks ? `${formatStopwatch(Date.now() - r.startMs)}  ${marks}` : formatStopwatch(Date.now() - r.startMs);
 }
 
-function hintText() {
-  return idle() && !state.confirm ? "Tap to start recording" : " ";
-}
-
 function mainText() {
   const r = state.rec;
   let text = "";
   if (!configured()) text = "Earshot\n\nOpen the phone app to set\nthe relay address and token.";
-  else if (!r && !state.uploader?.pending && !state.flash) text = ""; // idle: only "Tap to start" in the corner
+  else if (!r && !state.uploader?.pending && !state.flash) text = ""; // idle: blank; start from the phone
   else if (r?.stalled) text = "Mic paused. Tap to resume.";
   else if (r && state.caption) text = state.caption;
   else if (!r && state.uploader?.pending) text = `Saving... ${state.uploader.pending} left\nKeep the phone online.`;
@@ -99,9 +110,8 @@ function render() {
     : " ";
   const main = confirm ? " " : (state.busy || mainText() || " ");
   const corner = cornerText();
-  $("glasses-preview").textContent = [corner.trim() || hintText().trim(), confirm ? prompt : main.trim()].filter(Boolean).join("\n\n") || "(blank)";
+  $("glasses-preview").textContent = [corner.trim(), confirm ? prompt : main.trim()].filter(Boolean).join("\n\n") || "(blank)";
   send(CORNER, corner);
-  send(HINT, hintText());
   send(MAIN, main);
   send(EXIT_PROMPT, prompt);
   renderPhone();
@@ -124,14 +134,13 @@ function flash(msg, ms = 4000) {
 // The main container keeps input capture throughout, so scrolling only moves the
 // selection and never scrolls the prompt. Its border can't change through a text
 // update, so showing or hiding the outline rebuilds the page with the current text.
-function page({ outline = false, main = "", corner = "", prompt = "", hint = "" } = {}) {
+function page({ outline = false, main = "", corner = "", prompt = "" } = {}) {
   const box = outline ? { borderWidth: 2, borderColor: 15, borderRadius: 8, paddingLength: 10 } : { borderWidth: 0 };
   return {
-    containerTotalNum: 4,
+    containerTotalNum: 3,
     textObject: [
       { xPosition: 0, yPosition: 48, width: 576, height: 240, ...MAIN, content: main, isEventCapture: 1, zOrderIndex: 1 },
       { xPosition: 376, yPosition: 0, width: 200, height: 44, ...CORNER, content: corner, isEventCapture: 0, zOrderIndex: 2 },
-      { xPosition: 276, yPosition: 0, width: 300, height: 44, ...HINT, content: hint, isEventCapture: 0, zOrderIndex: 4 },
       { xPosition: 178, yPosition: 64, width: 220, height: 150, ...EXIT_PROMPT, content: prompt, isEventCapture: 0, zOrderIndex: 3, ...box },
     ],
   };
@@ -144,7 +153,7 @@ async function setOutline(on) {
   if (outlined === on || !state.bridge || state.closing || state.closed) return;
   outlined = on;
   const text = (name) => display.get(name)?.wanted ?? "";
-  const ok = await bridgeResult(state.bridge.rebuildPageContainer(page({ outline: on, main: text("main"), corner: text("corner"), prompt: text("exitPrompt"), hint: text("hint") })));
+  const ok = await bridgeResult(state.bridge.rebuildPageContainer(page({ outline: on, main: text("main"), corner: text("corner"), prompt: text("exitPrompt") })));
   // A rebuilt page shows exactly what we passed; anything newer is resent on the next render.
   for (const [name, view] of display) view.shown = ok ? text(name) : undefined;
   if (!ok) console.warn("prompt outline rebuild was not confirmed");
@@ -487,7 +496,6 @@ async function onInput(kind) {
         if (state.confirm) return;
         if (state.rec?.stalled) return resumeMic();
         if (state.rec) return flagAction();
-        if (configured() && !state.uploader?.pending) return startRecording();
       });
     case "doubleClick":
       cancelTap();
@@ -620,6 +628,7 @@ async function refreshHistory() {
 
 async function main() {
   state.bridge = await waitForEvenAppBridge();
+  state.bridge.onLaunchSource?.(setLaunchSource);
   await loadSettings();
   makeUploader();
 
@@ -647,7 +656,8 @@ async function main() {
       refresh.disabled = false;
     }
   });
-  render(); // opening Earshot never records on its own: tap on the glasses or Start on the phone
+  render();
+  if ((await waitForLaunchSource()) === "glassesMenu" && configured() && !state.rec && !state.busy) await startRecording();
 }
 
 main().catch((e) => {
